@@ -15,12 +15,13 @@ A project record is a small set of interlinked Markdown files that capture **why
 
 Every entry has a permanent ID, so people and code can cite it ("see DEC-014"), and the record survives the end of any chat session.
 
-It works because of four habits. Use them in every project that has a record:
+It works because of five habits. Use them in every project that has a record:
 
 1. **Typed entries with permanent IDs:** `GOAL-`, `REQ-`, `Q-`, `CON-`, `DEC-`, `EXP-`, `FND-`, `OPEN-`, never renumbered or reused. Superseded entries stay in place and point to their replacement, so history is never lost and citations never break.
 2. **Write as you go.** An entry is written in the same task that produced it, while the numbers and reasoning are at hand. A task isn't done until its entries are written.
-3. **A mechanical check.** `check_docs.py` catches duplicate IDs, numbering gaps, headings that aren't the bare ID, citations of undefined IDs, and broken links or anchors. It's the part that is enforced rather than remembered.
+3. **A mechanical check.** `check_docs.py` catches duplicate IDs, numbering gaps, headings that aren't the bare ID, citations of undefined IDs, broken links or anchors, entries that serve no goal, and goals with no `Done when`. It's the part that is enforced rather than remembered.
 4. **Explicit dependencies.** Each entry that builds on others says so in a `- **Depends on:**` bullet. `build_dashboard.py` turns those into a left-to-right dependency graph (`dashboard.html`), so the user can see what blocks what without opening Obsidian.
+5. **Every entry serves a goal.** Each entry is either a goal or leads to one through its chain of `Depends on` lines, and every goal has a `- **Done when:**` line saying what success is. Big goals are split into sub-goals small enough to finish, so the record keeps the user focused on progress rather than accumulating work that serves nothing. The checker enforces both. See [Goals, sub-goals and Done when](#goals-sub-goals-and-done-when).
 
 ## Decide which situation you're in
 
@@ -45,14 +46,14 @@ It works because of four habits. Use them in every project that has a record:
 
    Use `--no-dataflow` for projects with no meaningful pipeline or architecture to draw.
 3. **Seed it from what you already know.** Use the conversation, the README and the code:
-   - Write the goals, requirements and scope into `goals.md`.
+   - Write the goals, requirements and scope into `goals.md` **first**. Give every goal a `- **Done when:**` line, and split the big ones into sub-goals that can be finished (see [Goals, sub-goals and Done when](#goals-sub-goals-and-done-when)). Propose them to the user; the success numbers are theirs to set.
    - Write the decisions already made, with rationale, into `decisions.md`.
    - Write known open questions into `open-items.md`.
    - Fill in the README's Status.
 
    A record that starts empty tends to stay empty, so seed what you can. But don't invent history. If something's origin is unknown, say so, or ask.
 4. **If there's a pipeline,** draw the dataflow page in Mermaid, labeling nodes with the IDs they implement.
-5. **Give each seeded entry its `Depends on` bullet** (see [Writing `Depends on` lines](#writing-depends-on-lines)), and show the user the dependency choices for review.
+5. **Give each seeded entry its `Depends on` bullet** (see [Writing `Depends on` lines](#writing-depends-on-lines)), make sure every entry leads to a goal (add it to the `Depends on` line of the goal or sub-goal it serves), and show the user the dependency choices for review.
 6. **Link symbols, then run the checker:** `python3 <docs>/link_symbols.py`, then `python3 <docs>/check_docs.py --docs <docs>`. Fix anything the checker reports. Then build the dashboard.
 7. **Optional, for Python projects with pytest:** add a test that runs the checker, so the record is checked with the test suite:
 
@@ -110,6 +111,18 @@ Before writing entries, read `references/conventions.md` for the formats, good e
 - Direction: list the entries this one **builds on**: the inputs that must be known or done first. A finding derived from a document depends on the open item that requested it. A question depends on the data, findings and concepts it needs. A goal depends on its questions and requirements. An open item that waits on other items depends on them.
 - Plain citations are not dependencies. An entry often mentions items it *feeds* or partly answers; those are not in its `Depends on` line, because they belong in the other entry's line. Choose the direction deliberately, keep the graph acyclic (the builder stops on a cycle), and show the user the choices for review the first time.
 - When adding Depends on lines to an existing record with a script, make sure the pattern can't match the entry templates inside HTML comments.
+- **Goals sit at the end of chains.** A goal depends on its sub-goals and on the entries that serve it. Never list a goal in another entry's `Depends on` line: that is the arrow backwards ("this decision serves GOAL-001" belongs in GOAL-001's line), and it closes a cycle as soon as the goal depends on anything downstream of that entry.
+
+### Goals, sub-goals and Done when
+
+The record exists to move goals forward, so nothing in it should be unrelated to one.
+
+- **Every entry leads to a goal.** When you add an entry, name the goal it serves first, and add the entry to that goal's or sub-goal's `Depends on` line (or to an entry that already leads there). If no goal fits, stop and propose one to the user rather than write an entry that serves nothing. Link open work directly to the sub-goal it serves, even when a chain would reach some goal anyway: a long chain through the record's history can reach the wrong goal, and focusing a sub-goal should show exactly the work left for it.
+- **Every goal has a `- **Done when:**` line,** straight after its `Depends on` line: a measurable success criterion, with numbers the user sets.
+- **Sub-goals.** A goal may depend on other goals. Give each broad goal two or three sub-goals small enough to finish in weeks ("the BILRESA pedestal on sale", "USPS delivery status on every order"). The top goal depends on its goals, each goal on its sub-goals, each sub-goal on its work.
+- **Achieved.** A goal that is reached gets `- **Status:** Achieved YYYY-MM-DD`; the dashboard shows it as done. Goals without it stay neutral, however many inputs are settled.
+- **Enforced:** `check_docs.py` reports every entry that reaches no goal and every goal without `Done when`. `--no-goal-rules` turns both off, for a record whose entries are not linked yet.
+- **Adopting this in an existing record:** find the entries that reach no goal; of those, the *chain-ends* (no unlinked entry depends on them) are the only ones that need a link, since linking a chain-end covers everything upstream of it. Group them into proposed goals and sub-goals, each with a `Done when`; write the mapping to a review file (ID, title, proposed goal, one-line reason, confidence) and let the user correct it before anything enters the record; then add the goals, the links, and run the checker without `--no-goal-rules`. Subagents can classify a few hundred chain-ends in parallel batches; check their low-confidence calls yourself.
 
 ### Due dates
 
@@ -118,7 +131,8 @@ An entry with a deadline gets `- **Due:** YYYY-MM-DD · why` straight after its 
 ### What the dashboard does (keep these when changing the builder)
 
 - **Layout:** column = longest dependency path. Entries with no dependencies are pulled right, next to their first consumer, so arrows stay short. Rows are ordered by barycenter sweeps to reduce crossings, and isolated entries sink to the bottom. The left column is labeled Foundations and the right one Goals.
-- **Cards:** ID, type, title (two lines), and a status pill. The left border is colored by state: green for done (Resolved, Active, Verified, Defined), amber for pending (Waiting, Open, Proposed, Inferred, Partly verified, Unanswered), blue for goals and requirements, and grey for muted (Superseded, Dropped). Cards show "N inputs pending", and goals and questions show "x/y inputs settled". Finding confidence comes from the first sentence of its Confidence field: "Partly verified" if the field mixes Verified and Inferred without starting with Verified.
+- **Cards:** ID, type, title (two lines), and a status pill. The left border is colored by state: green for done (Resolved, Active, Verified, Defined, Achieved, Recorded), amber for pending (Waiting, Open, Proposed, Inferred, Partly verified, Unanswered), blue for goals and requirements, and grey for muted (Superseded, Dropped, Parked, Withdrawn). Cards show "N inputs pending", and goals and questions show "x/y inputs settled". Finding confidence comes from the first sentence of its Confidence field: "Partly verified" if the field mixes Verified and Inferred without starting with Verified.
+- **Reading the record as it is written:** a finding's confidence is read from `- **Confidence:** Verified`, from `Confidence: **Verified**` in a date line, or from an older `*2026-10-31* · Verified`; one that starts "Withdrawn" is muted. An open item's status is read from `- **Status:**`, from `**Status: Resolved …**`, from a plain `Status: **Open**`, or from a bare `**Resolved …**` in its raised line. An experiment with no Status line is "Recorded" (done): entries are written once a run is over, and one still going says `Status: Running`. A goal with `Status: Achieved` is done.
 - **Arrow routing** (the user's rules):
   - Arrows FROM the same card share one path until they diverge: one exit port per card, and one vertical trunk per source in each gap. Each target card has its own entry ports and arrowheads.
   - Paths favor the middle of the gap between columns, or of the space between rows, and build outward from there (center, +1, -1, +2, -2 …). The longest trunks claim the middle first.
@@ -132,6 +146,8 @@ An entry with a deadline gets `- **Due:** YYYY-MM-DD · why` straight after its 
   - Clicking another card replaces the panel's contents. Clicking anything that is not a card or the panel closes it, as do the panel's ✕ and Escape.
   - The open panel casts a shadow on its left edge, stronger in dark mode, and the graph gains extra scroll room equal to the panel's width, so any card the panel covers can be scrolled clear.
   - The header has summary counts (total cards, then each group's total with its breakdown, so new entries show at a glance), a legend, a search box, a Status button that shows the README's Status section, and a System / Light / Dark switch stored in localStorage.
+  - **Focus on…** (first in the header tools): a drop-down of the record's goals, open ones first and achieved ones after with ✓, sub-goals indented under their parents with ↳. Choosing one focuses it; it shows the focused goal whenever exactly one goal is focused, a link opened with `#focus=` included, and "Focus on…" otherwise.
+  - **Next up:** a button that opens a ranked list of *leaf tasks*: unsettled open items, questions, running experiments and proposed decisions none of whose own inputs is an unsettled task, so each can be started now (findings below Verified are confidence levels, not tasks). Score = 10 × the sum, over the task's nearest open goals (breadth-first along "used by", stopping at the first ring that holds a goal), of 1 ÷ the open tasks left under that goal, divided by the steps to it; plus the open entries that depend on it directly; plus a boost as its due date nears. A task that finishes a nearly done sub-goal ranks first. Each row says why it ranks there and opens its card. Tabs split by the person each entry's "Waiting on:" names first, busiest first, plus Unassigned. Within a focus it ranks only the focused cards. Do not rank by every goal a task can reach: a record's history chains old entries to nearly everything, which measures connectedness, not progress.
 - **Focus mode:**
   - Focusing a card shows only that card, everything it depends on (all the way down), and its direct users faded as context. The layout is recomputed for just those cards, in the page, with the same algorithm.
   - Controls: a ◎ icon on card hover; a Focus / Unfocus button in the panel; and a focus bar under the header with removable chips, an "Add a card…" box, and Exit. The header's "Unsettled only" switch also applies inside a focus: it hides settled inputs and joins the arrows across them.

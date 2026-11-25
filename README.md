@@ -20,13 +20,16 @@ Every entry has a permanent ID (`GOAL-001`, `DEC-007`, `EXP-003`, `FND-012`, `OP
   | `open-items.md` | `OPEN-` |
 
   The folder also has a `README.md` with Status and History, and an optional Mermaid `dataflow.md`. Entries are superseded, never silently rewritten.
-- **`check_docs.py`**, a stdlib-only consistency checker. It reports duplicate IDs, numbering gaps, headings that aren't the bare ID, citations of undefined IDs, and broken links or anchors.
+- **`check_docs.py`**, a stdlib-only consistency checker. It reports duplicate IDs, numbering gaps, headings that aren't the bare ID, citations of undefined IDs, broken links or anchors, entries that serve no goal, and goals with no `Done when`.
+- **Goals at the center.** Every entry is a goal or leads to one through its `Depends on` chain, and every goal says what success is in a `- **Done when:**` line. Broad goals split into sub-goals small enough to finish; a reached goal is marked `Status: Achieved`. The point is focus: nothing in the record serves no goal.
 - **`link_symbols.py`**, which links every use of a symbol defined in `concepts.md` back to its definition.
 - **`build_dashboard.py`**, which turns the record into a self-contained, offline `dashboard.html`:
   - Each entry is a card, placed left to right by dependency depth (foundations on the left, goals on the right), and colored by status.
   - Cards are joined by orthogonal arrows drawn from each entry's `- **Depends on:**` line. Arrows from the same card share a path until they diverge, paths favor the middle of each gap, and crossings get small hops.
   - Hovering a card highlights its lineage, and hovering a line highlights and labels that connection. Clicking one opens a side panel with the full entry and its dependencies.
   - **Focus mode** shows just one or more cards, everything they depend on, and their direct users. Click ◎ on a card, or Shift-click ◎ on several to pick them and then focus on all of them. The focus is kept in the URL.
+  - **Focus on…** lists the goals in the header, sub-goals indented under their parents, so focusing on a goal is one choice.
+  - **Next up** ranks the leaf tasks, the ones nothing open is waiting on, by how close finishing each brings its nearest goal, with the reason on every row. It follows the focus, and splits by who each task waits on.
   - **Unsettled only** hides every settled card, in the full map or inside a focus, and joins the arrows across them.
   - **Due dates.** An entry with a `- **Due:** YYYY-MM-DD · why` line shows its date on the card, tinted red within 30 days, orange within 60 and amber within 90. A "Due soon" button focuses on everything due within 90 days.
   - It has search, a status overlay, and System / Light / Dark themes.

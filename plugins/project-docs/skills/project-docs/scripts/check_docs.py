@@ -11,7 +11,11 @@ Checks every Markdown file in the docs folder, plus any extra files given
 * gaps: a prefix whose numbers skip (e.g. DEC-001, DEC-003);
 * dangling citations: an ID mentioned anywhere but never defined;
 * broken links: a relative link whose file is missing, or whose ``#fragment``
-  matches neither an explicit anchor nor a heading in the target file.
+  matches neither an explicit anchor nor a heading in the target file;
+* goal rules: every entry that is not a goal must lead to one through its
+  chain of ``Depends on`` lines, and every goal must have a ``Done when``
+  line saying what success is. ``--no-goal-rules`` skips both, for a record
+  whose entries have not been linked to goals yet.
 
 HTML comments, fenced code blocks and inline code are ignored, so templates
 and examples can show the entry format without defining anything.
@@ -24,6 +28,7 @@ Usage::
     python check_docs.py                       # docs/ plus CLAUDE.md/AGENTS.md if present
     python check_docs.py --docs docs --extra CLAUDE.md README.md
     python check_docs.py --prefixes GOAL REQ Q CON DEC EXP FND OPEN RISK
+    python check_docs.py --no-goal-rules          # before the record's cards are linked to goals
 """
 
 from __future__ import annotations
@@ -115,6 +120,49 @@ def check(docs: Path, extra: list[Path], prefixes: tuple[str, ...]) -> list[str]
     return problems
 
 
+DEPENDS = re.compile(r"^- \*\*Depends on:\*\*(.*)$", re.MULTILINE)
+DONE_WHEN = re.compile(r"\*\*Done when:\*\*\s*\S")
+LINK_TEXT = re.compile(r"\[([^\]]+)\]\(")
+
+
+def goal_problems(docs: Path, prefixes: tuple[str, ...]) -> list[str]:
+    """Every entry serves a goal, and every goal says when it is done.
+
+    An entry serves a goal when a chain of ``Depends on`` lines leads from it
+    to one: the goal depends on it, or on something that depends on it. Goals
+    can depend on goals, so sub-goals feed their parents. A goal with no
+    ``- **Done when:**`` line has no way to be finished.
+    """
+    own = re.compile(rf"\b(?:{'|'.join(map(re.escape, prefixes))})-\d+\b")
+    deps: dict[str, list[str]] = {}
+    bodies: dict[str, str] = {}
+    for page in docs.glob("*.md"):
+        # `prose`, not `live`: an anchor shown in backticks is an example, not an entry.
+        text = prose(page.read_text(encoding="utf-8"))
+        marks = [(m.start(), m.group(1)) for m in ANCHOR.finditer(text) if own.fullmatch(m.group(1))]
+        for (start, id_), (end, _) in zip(marks, marks[1:] + [(len(text), "")]):
+            body = text[start:end]
+            dm = DEPENDS.search(body)
+            deps[id_] = LINK_TEXT.findall(dm.group(1)) if dm else []
+            bodies[id_] = body
+    served: set[str] = set()
+    stack = [i for i in deps if i.split("-")[0] == "GOAL"]
+    while stack:
+        for d in deps.get(stack.pop(), []):
+            if d not in served:
+                served.add(d)
+                stack.append(d)
+    out = []
+    for id_ in sorted(deps, key=lambda i: (i.split("-")[0], int(i.rsplit("-", 1)[1]))):
+        if id_.split("-")[0] == "GOAL":
+            if not DONE_WHEN.search(bodies[id_]):
+                out.append(f"{id_} is a goal with no '- **Done when:**' line: say what success is")
+        elif id_ not in served:
+            out.append(f"{id_} serves no goal: add it to the Depends on line of the goal or "
+                       f"sub-goal it serves, or of an entry that already leads to one")
+    return out
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--docs", type=Path, default=Path("docs"), help="docs folder")
@@ -126,12 +174,16 @@ def main(argv: list[str] | None = None) -> int:
         help="other files to check for citations and links",
     )
     parser.add_argument("--prefixes", nargs="+", default=list(DEFAULT_PREFIXES))
+    parser.add_argument("--no-goal-rules", action="store_true",
+                        help="skip the goal rules (entries not yet linked to goals)")
     args = parser.parse_args(argv)
 
     if not args.docs.is_dir():
         print(f"no docs folder at {args.docs}", file=sys.stderr)
         return 1
     problems = check(args.docs, args.extra, tuple(args.prefixes))
+    if not args.no_goal_rules:
+        problems += goal_problems(args.docs, tuple(args.prefixes))
     for problem in problems:
         print(problem)
     pages = len(list(args.docs.glob("*.md")))

@@ -14,6 +14,8 @@
 | The overall state changes | Update **Status** and **History** in [{{DOCS}}/README.md]({{DOCS}}/README.md). |
 | An entry is added, or what it builds on changes | Give it a `- **Depends on:**` bullet straight after its title, linking the IDs it builds on. These drive the arrows in `dashboard.html`. |
 | Something has a deadline | Add `- **Due:** YYYY-MM-DD · why` after its Depends on line, so the dashboard flags it as it gets close. |
+| Any entry is added | **Name the goal it serves before writing it.** Add it to the `Depends on` line of that goal or sub-goal, or of an entry that already leads to one. If no goal fits, stop and propose one (with its `Done when`) rather than write an entry that serves nothing. The checker reports any entry that reaches no goal. |
+| A goal or sub-goal is added | Give it `- **Done when:**` (what success is, measurable) after its Depends on line, and list it in the `Depends on` line of the goal it feeds. A reached goal gets `- **Status:** Achieved YYYY-MM-DD`. Never put a goal in another entry's Depends on line. |
 
 Write entries **as things happen**, while the numbers and rationale are at hand. IDs are `PREFIX-NNN`: take the next free number, and never renumber or reuse one. Every entry is an `<a id="DEC-007"></a>` anchor, then a heading that is **exactly the ID** (`### DEC-007`), then the title in bold on its own line. Obsidian only follows links to headings that match exactly, so link to entries by ID and don't link to other headings by slug (such as `#status`). Cite IDs in code comments and messages where they explain *why*.
 

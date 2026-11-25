@@ -153,6 +153,10 @@ def field(body: str, name: str) -> str:
 def classify(prefix: str, body: str) -> tuple[str, str]:
     """Return (state, label). state is one of done, pending, muted, neutral."""
     if prefix == "GOAL":
+        # A goal that is reached says so, `- **Status:** Achieved 2026-11-21`,
+        # and shows as done; otherwise it stays a neutral goal.
+        if field(body, "Status").startswith("Achieved"):
+            return "done", "Achieved"
         return "neutral", "Goal"
     if prefix == "REQ":
         return "neutral", "Requirement"
@@ -161,7 +165,15 @@ def classify(prefix: str, body: str) -> tuple[str, str]:
     if prefix == "Q":
         return "pending", "Unanswered"
     if prefix == "FND":
+        # Confidence is written three ways in practice: `- **Confidence:** Verified`,
+        # `Confidence: **Verified**` in a date line, and `*2026-10-31* · Verified`.
         conf = field(body, "Confidence")
+        if not conf:
+            m = (re.search(r"(?<![*\w])Confidence:\s*([^\n]+)", body)
+                 or re.search(r"^\*\d{4}-\d\d-\d\d\*\s*·\s*([^\n]+)", body, re.M))
+            conf = plain(m.group(1)) if m else ""
+        if conf.startswith("Withdrawn"):
+            return "muted", "Withdrawn"
         first = conf.split(". ")[0]
         hits = [(first.find(k), k) for k in ("Verified", "Observed once", "Inferred") if k in first]
         key = min(hits)[1] if hits else "Unrated"
@@ -169,14 +181,26 @@ def classify(prefix: str, body: str) -> tuple[str, str]:
             return "pending", "Partly verified"
         return ("done" if key == "Verified" else "pending"), key
     status = field(body, "Status")
+    if prefix == "OPEN" and not status:
+        # Open items also say it as `**Status: Resolved …**`, as a plain
+        # `Status: **Open**`, or with no label in the raised line,
+        # `*Raised 2026-11-01.* **Resolved 2026-11-01** by …`.
+        m = (re.search(r"\*\*Status:\s*([^*\n]+)\*\*", body)
+             or re.search(r"(?<![*\w])Status:\s*([^\n]+)", body)
+             or re.search(r"\*\*((?:Resolved|Open|Superseded|Parked|Dropped|Withdrawn)\b[^*\n]*)\*\*",
+                          body[:800]))
+        status = plain(m.group(1)) if m else ""
     m = re.match(r"(\w+(?: \([^)]*\))?)", status)
     label = m.group(1) if m else (status or "No status")
     word = label.split()[0] if label else ""
     if prefix == "OPEN":
-        state = {"Resolved": "done", "Dropped": "muted"}.get(word, "pending")
+        state = {"Resolved": "done", "Dropped": "muted", "Superseded": "muted",
+                 "Parked": "muted", "Withdrawn": "muted"}.get(word, "pending")
     elif prefix == "DEC":
         state = {"Active": "done", "Proposed": "pending"}.get(word, "muted")
     else:  # EXP
+        if not status:  # an entry is written once its run is over; one still going says "Running"
+            return "done", "Recorded"
         state = {"Complete": "done", "Failed": "muted", "Stopped": "muted"}.get(word, "pending")
     return state, label
 
@@ -377,6 +401,9 @@ input[type=search]{background:var(--panel);color:var(--text);border:1px solid va
   padding:5px 8px;width:220px;font:inherit}
 button{background:var(--panel);color:var(--text);border:1px solid var(--line);border-radius:6px;padding:5px 9px;
   font:inherit;cursor:pointer}
+/* The goal picker: goals first, sub-goals indented under them. */
+#goalpick{background:var(--panel);color:var(--text);border:1px solid var(--line);border-radius:6px;
+  padding:5px 8px;font:inherit;max-width:280px;cursor:pointer}
 .legend{display:flex;gap:12px;color:var(--muted);font-size:12px;align-items:center;flex-wrap:wrap}
 .dot{display:inline-block;width:8px;height:8px;border-radius:50%;margin-right:4px;vertical-align:0}
 #wrap{overflow:auto;height:calc(100% - var(--hdr,54px))}
@@ -494,6 +521,26 @@ path.edge.pend.hl{stroke:var(--edge-hl);stroke-opacity:1}
 #statusbox{display:none;position:fixed;left:16px;bottom:16px;width:min(520px,calc(100% - 32px));max-height:60%;
   overflow:auto;background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:10px 14px;z-index:9}
 #statusbox.open{display:block}
+/* Next up: leaves ranked by impact. */
+#nextbox{display:none;position:fixed;left:16px;top:calc(var(--hdr,54px) + 6px);width:min(600px,calc(100% - 32px));
+  max-height:calc(100% - var(--hdr,54px) - 24px);overflow:auto;z-index:8;background:var(--panel);border:1px solid var(--line);
+  border-radius:8px;box-shadow:var(--shadow);padding:10px 12px}
+#nextbox.open{display:block}
+#nextbox .nhead{display:flex;align-items:center;gap:8px;margin-bottom:6px}
+#nextbox .nhead b{font-size:14px}
+#nextbox .nhead .close{margin-left:auto}
+#nextbox .ntabs{display:inline-flex;border:1px solid var(--line);border-radius:6px;overflow:hidden}
+#nextbox .ntabs button{border:0;border-radius:0;padding:3px 8px;color:var(--muted)}
+#nextbox .ntabs button+button{border-left:1px solid var(--line)}
+#nextbox .ntabs button.on{color:var(--text);background:var(--chip)}
+#nextbox .nsub{color:var(--muted);font-size:12px;margin:2px 0 8px}
+#nextbox .nx{display:grid;grid-template-columns:auto 1fr auto;gap:2px 8px;padding:7px 6px;border-top:1px solid var(--line);cursor:pointer}
+#nextbox .nx:hover{background:var(--chip)}
+#nextbox .nx .rank{color:var(--muted);font-variant-numeric:tabular-nums}
+#nextbox .nx .t b{font-weight:600}
+#nextbox .nx .why{grid-column:2 / 4;color:var(--muted);font-size:12px}
+#nextbtn{white-space:nowrap}
+#nextbox .nx .who{font-size:11px;padding:1px 6px;border-radius:9px;background:var(--chip);color:var(--muted);align-self:start;white-space:nowrap}
 #statusbox a{color:var(--edge-hl)}
 </style>
 </head>
@@ -508,6 +555,8 @@ path.edge.pend.hl{stroke:var(--edge-hl);stroke-opacity:1}
     <span><span class="lswatch"></span>amber arrow = from an unsettled card</span>
   </div>
   <div class="tools">
+    <select id="goalpick" aria-label="Focus on a goal" title="Focus on a goal: show it and everything it depends on"><option value="">Focus on…</option></select>
+    <button id="nextbtn" title="The unsettled cards nothing open is waiting on, ranked by what finishing each would move: within the focus, if any">Next up</button>
     <input type="search" id="q" placeholder="Search cards…">
     <label class="ftoggle" title="Hide settled cards (done, verified, superseded) and join the arrows across them"><input type="checkbox" id="unsettled"> Unsettled only<span id="ucount" class="muted"></span></label>
     <button id="duebtn" hidden title="Focus on unsettled cards due within 90 days"></button>
@@ -533,6 +582,7 @@ path.edge.pend.hl{stroke:var(--edge-hl);stroke-opacity:1}
 <div id="wrap"><div id="canvas"><svg id="edges"></svg></div></div>
 <aside id="panel"></aside>
 <div id="statusbox"></div>
+<div id="nextbox" role="dialog" aria-label="Next up"></div>
 <script>
 const DATA = /*__DATA__*/null;
 const W=262, H=92, GAP=150, ROWGAP=34, PADX=20, TOP=40;
@@ -957,6 +1007,30 @@ function setFocus(ids){
   if (selected) select(selected);   // refresh the panel's Focus button
   syncHash();
 }
+// ---- the Focus on picker: this record's goals, sub-goals indented under the
+// goals that depend on them, open ones first and achieved ones after.
+const goalPick = document.getElementById('goalpick');
+(function fillGoalPicker(){
+  const goals = nodes.filter(n=>n.prefix==='GOAL' && !n.ext);
+  const isGoal = new Set(goals.map(g=>g.id));
+  const subs = new Map(goals.map(g=>[g.id, g.deps.filter(d=>isGoal.has(d))]));
+  const hasParent = new Set([...subs.values()].flat());
+  const byOpen = (a,b)=>(a.state==='done')-(b.state==='done') || a.id.localeCompare(b.id, undefined, {numeric:true});
+  const opts = [], seen = new Set();
+  const walk = (g, depth) => {
+    if (seen.has(g.id)) return; seen.add(g.id);
+    const mark = g.state==='done' ? '✓ ' : '';
+    const t = g.title.length > 60 ? g.title.slice(0,59)+'…' : g.title;
+    opts.push(`<option value="${g.id}">${'\u00a0\u00a0\u00a0'.repeat(depth)}${depth?'↳ ':''}${mark}${g.id} · ${esc(t)}</option>`);
+    subs.get(g.id).map(id=>byId.get(id)).sort(byOpen).forEach(c=>walk(c, depth+1));
+  };
+  goals.filter(g=>!hasParent.has(g.id)).sort(byOpen).forEach(g=>walk(g, 0));
+  goals.filter(g=>!seen.has(g.id)).sort(byOpen).forEach(g=>walk(g, 0));
+  goalPick.insertAdjacentHTML('beforeend', opts.join(''));
+  goalPick.hidden = !goals.length;
+})();
+goalPick.addEventListener('change', ()=>{ setFocus(goalPick.value ? [goalPick.value] : []); goalPick.blur(); });
+
 function focusCard(id, add){
   if (add) setFocus(focusIds.includes(id) ? focusIds.filter(f=>f!==id) : [...focusIds, id]);
   else setFocus(focusIds.length===1 && focusIds[0]===id ? [] : [id]);
@@ -983,6 +1057,9 @@ function updateFocusBar(){
     document.getElementById('fcount').textContent =
       `${view.core} of ${nodes.length} cards` + (c ? ` + ${c} direct user${c>1?'s':''} (faded)` : '');
   }
+  if (nb && nb.classList.contains('open')) drawNext();   // Next up follows the focus
+  // The picker names the focused goal, and reads "Focus on…" otherwise.
+  goalPick.value = focusIds.length===1 && byId.get(focusIds[0]).prefix==='GOAL' ? focusIds[0] : '';
   document.getElementById('unsettled').checked = unsettledOnly;
   document.getElementById('ucount').textContent = unsettledOnly && !focusIds.length ? ` (${view.core} of ${nodes.length})` : '';
   setH();
@@ -1046,6 +1123,98 @@ if (dueSoon.length) {
   dueBtn.title = 'Focus on: ' + dueSoon.map(n=>`${n.id} (${n.due})`).join(', ');
   dueBtn.addEventListener('click', e=>{ e.stopPropagation(); setFocus(dueSoon.map(n=>n.id)); });
 }
+
+// ---- Next up: the "leaf" tasks, unsettled cards
+// none of whose own inputs is unsettled, so each can be started now, ranked by
+// what finishing it would move. Score = 10 x the sum, over the open goals it
+// leads to, of 1 / (the unsettled cards left under that goal), so a leaf under
+// a nearly finished sub-goal counts most; + the unsettled cards that depend on
+// it, directly or through a chain; + a boost as its due date nears. Within a
+// focus it ranks only the focused cards. Each row says why it ranks there.
+const nb = document.getElementById('nextbox');
+let nextTab = 'all';
+const isOpenGoal = n => n && n.prefix === 'GOAL' && !isSettled(n);
+// Work to start: open items, questions, running experiments, proposed decisions.
+// Not findings: "Observed once" is a confidence level, not a task.
+const isTask = n => n && !n.ext && n.state === 'pending' && ['OPEN','Q','EXP','DEC'].includes(n.prefix);
+const leftUnder = new Map();
+function pendingUnder(gid){
+  if (leftUnder.has(gid)) return leftUnder.get(gid);
+  const seen = new Set(), st = [gid]; let c = 0;
+  while (st.length) { const i = st.pop(); for (const d of (byId.get(i)?.deps || [])) {
+    if (seen.has(d)) continue; seen.add(d); const m = byId.get(d); if (!m) continue;
+    if (m.state === 'pending' && ['OPEN','Q','EXP','DEC'].includes(m.prefix)) c++; st.push(d); } }
+  leftUnder.set(gid, c); return c;
+}
+function whoFor(n){
+  // Whoever the entry's "Waiting on:" names first; none, or "nobody", is Unassigned.
+  const m = /Waiting on:\s*([^·\n]+)/.exec(n.text || '');
+  const w = m ? (m[1].trim().match(/^[A-Za-z][\w.-]*/) || [''])[0] : '';
+  return !w || /^nobody$/i.test(w) ? 'Unassigned' : w[0].toUpperCase() + w.slice(1);
+}
+function rankLeaves(){
+  const inView = new Set(focusIds.length ? view.ids.filter(i=>!view.ctx.has(i)) : nodes.map(n=>n.id));
+  const out = [];
+  for (const n of nodes) {
+    if (!isTask(n) || !inView.has(n.id)) continue;
+    if (n.deps.some(d=>{ const m = byId.get(d); return m && m.state === 'pending' && m.prefix !== 'GOAL'; })) continue;
+    // The nearest open goals: breadth-first along "used by", stopping at the
+    // first ring that holds a goal. Long incidental chains through the
+    // record's history no longer count every goal they happen to reach.
+    const down = (n.children || []).filter(k=>{ const m = byId.get(k); return m && m.state === 'pending' && m.prefix !== 'GOAL'; });
+    let ring = [n.id], seen = new Set([n.id]), goals = [], hops = 0;
+    while (ring.length && !goals.length && hops < 12) {
+      hops++; const next = [];
+      for (const i of ring) for (const k of (byId.get(i)?.children || [])) {
+        if (seen.has(k)) continue; seen.add(k);
+        if (isOpenGoal(byId.get(k)) && inView.has(k)) goals.push(k); else next.push(k);
+      }
+      ring = next;
+    }
+    const gl = goals.map(g=>({g, left: Math.max(1, pendingUnder(g)), hops})).sort((a,b)=>a.left-b.left);
+    const di = dueInfo(n);
+    const dueBoost = !di || di.settled ? 0 : di.days < 0 ? 6 : di.days <= 7 ? 5 : di.days <= 30 ? 3 : di.days <= 60 ? 1 : 0;
+    // Closer goals and nearly finished ones count most; a goal one step away
+    // counts fully, two steps half, and so on.
+    const score = 10 * gl.reduce((s,x)=>s + 1/x.left, 0) / hops + down.length + dueBoost;
+    out.push({n, gl, down: down.length, di, score, who: whoFor(n)});
+  }
+  return out.sort((a,b)=>b.score - a.score || a.n.id.localeCompare(b.n.id, undefined, {numeric:true}));
+}
+function drawNext(){
+  const all = rankLeaves();
+  const counts = {all: all.length};
+  all.forEach(r=>counts[r.who] = (counts[r.who] || 0) + 1);
+  // A tab per person named, busiest first (up to five), then Unassigned.
+  const people = Object.keys(counts).filter(k=>k!=='all' && k!=='Unassigned').sort((a,b)=>counts[b]-counts[a]).slice(0,5);
+  if (nextTab !== 'all' && !counts[nextTab]) nextTab = 'all';
+  const list = (nextTab === 'all' ? all : all.filter(r=>r.who === nextTab)).slice(0, 15);
+  const tabs = [['all','All'], ...people.map(p=>[p,p]), ...(counts.Unassigned ? [['Unassigned','Unassigned']] : [])].map(([k,l])=>
+    `<button data-ntab="${k}" class="${nextTab===k?'on':''}">${l} ${counts[k]}</button>`).join('');
+  const scope = focusIds.length ? `within the focus on ${focusIds.join(', ')}` : 'across the whole map';
+  const rows = list.map((r,i)=>{
+    const why = [];
+    if (r.gl.length) why.push(r.gl.map(x=>`${x.g} (${x.left} open task${x.left>1?'s':''} under it)`).join(', ')
+      + (r.gl[0].hops > 1 ? `, ${r.gl[0].hops} steps away` : ', directly'));
+    if (r.down) why.push(r.down > 1 ? `${r.down} open cards wait on it` : '1 open card waits on it');
+    if (r.di && !r.di.settled) why.push(r.di.days < 0 ? r.di.rel : r.di.days === 0 ? 'due today' : 'due ' + r.di.rel);
+    return `<div class="nx" data-goto="${r.n.id}"><span class="rank">${i+1}</span>`
+      + `<span class="t"><b>${r.n.id}</b> ${esc(r.n.title)}</span><span class="who">${r.who}</span>`
+      + `<span class="why">${esc(why.join(' · ') || 'serves no open goal in view')}</span></div>`;
+  }).join('');
+  nb.innerHTML = `<div class="nhead"><b>Next up</b><span class="ntabs">${tabs}</span><button class="close" id="nclose" aria-label="Close">✕</button></div>`
+    + `<div class="nsub">Unsettled cards nothing open is waiting on, ${scope}, ranked by what finishing each would move.</div>`
+    + (rows || '<div class="nsub">Nothing here.</div>');
+}
+document.getElementById('nextbtn').addEventListener('click', e=>{
+  e.stopPropagation(); const open = !nb.classList.contains('open');
+  if (open) drawNext(); nb.classList.toggle('open', open);
+});
+nb.addEventListener('click', e=>{
+  const t = e.target.closest('[data-ntab]');
+  if (t) { e.stopPropagation(); nextTab = t.dataset.ntab; drawNext(); return; }
+  if (e.target.closest('#nclose')) { e.stopPropagation(); nb.classList.remove('open'); }
+});
 
 // ---- status box and theme
 const sb = document.getElementById('statusbox');
