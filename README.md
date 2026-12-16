@@ -4,7 +4,7 @@ A skill that gives Claude an **ID-based project record**: a small set of interli
 
 Every entry has a permanent ID (`GOAL-001`, `DEC-007`, `EXP-003`, `FND-012`, `OPEN-004`, `TASK-009`, …), so people, commits and code comments can cite it, and the record outlives any single chat session. A standing rule in `CLAUDE.md` tells Claude to keep the record current as it works.
 
-![Dependency-graph dashboard for a small demo project](images/dashboard-demo.png)
+![Dependency-graph dashboard for a small demo project: tasks with the critical path outlined, a due date, and the Roadmap list open](images/dashboard-demo.png)
 
 ## What it includes
 
