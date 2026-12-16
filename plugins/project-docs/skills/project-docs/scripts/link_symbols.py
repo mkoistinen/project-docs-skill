@@ -14,7 +14,8 @@ nothing else in the code span (`` `Td` ``), becomes a link to the entry:
 ``[`Td`](concepts.md#CON-001)``. Hovering over it in Obsidian (Page preview)
 or following it in any viewer shows the definition.
 
-The script works on the folder it lives in, so copy it into the docs folder.
+With no --docs it works on every record in docs/records.json; each
+record's symbols link only to its own concepts.md.
 
 Left alone:
 
@@ -24,7 +25,8 @@ Left alone:
 
 Usage::
 
-    python docs/link_symbols.py           # add missing links in place
+    python docs/link_symbols.py           # add missing links in place, every record
+    python docs/link_symbols.py --docs docs/payments
     python docs/link_symbols.py --check   # report missing links; exit 1 if any
 """
 
@@ -35,19 +37,20 @@ import re
 import sys
 from pathlib import Path
 
-DOCS = Path(__file__).resolve().parent
-CONCEPTS = DOCS / "concepts.md"
+import records
 
-ENTRY = re.compile(r'<a id="(CON-\d{3})"></a>\s*\n#{1,6}[ \t]+\1[ \t]*\n\s*\n\*\*`([^`]+)`,')
-ANCHOR = re.compile(r'<a id="([A-Z]+-\d{3})"></a>')
+ENTRY = re.compile(r'<a id="((?:[A-Z]+-)?CON-\d{3})"></a>\s*\n#{1,6}[ \t]+\1[ \t]*\n\s*\n\*\*`([^`]+)`,')
+ANCHOR = re.compile(r'<a id="([A-Z-]+-\d{3})"></a>')
 LINK = re.compile(r"!?\[[^\]]*\]\([^)]*\)")
 FENCE = re.compile(r"^[ \t]*```")
 CODE_SPAN = re.compile(r"(`+)(.+?)(?<!`)\1(?!`)")
 
 
-def symbols() -> dict[str, str]:
+def symbols(concepts: Path) -> dict[str, str]:
     """Map each defined symbol to the ID of its concept entry."""
-    return {symbol: id_ for id_, symbol in ENTRY.findall(CONCEPTS.read_text(encoding="utf-8"))}
+    if not concepts.exists():
+        return {}
+    return {symbol: id_ for id_, symbol in ENTRY.findall(concepts.read_text(encoding="utf-8"))}
 
 
 def link_line(line: str, table: dict[str, str], prefix: str, own: str | None) -> tuple[str, int]:
@@ -79,7 +82,8 @@ def link_line(line: str, table: dict[str, str], prefix: str, own: str | None) ->
 
 
 def link_page(page: Path, table: dict[str, str]) -> tuple[str, int]:
-    prefix = "" if page == CONCEPTS else "concepts.md"
+    concepts = page.parent / "concepts.md"
+    prefix = "" if page == concepts else "concepts.md"
     lines = page.read_text(encoding="utf-8").split("\n")
     in_fence = in_comment = False
     own: str | None = None
@@ -95,7 +99,7 @@ def link_page(page: Path, table: dict[str, str]) -> tuple[str, int]:
             continue
         anchor = ANCHOR.search(line)
         if anchor:
-            own = anchor.group(1) if page == CONCEPTS else None
+            own = anchor.group(1) if page == concepts else None
         if line.lstrip().startswith("#"):
             continue
         lines[i], count = link_line(line, table, prefix, own)
@@ -103,30 +107,38 @@ def link_page(page: Path, table: dict[str, str]) -> tuple[str, int]:
     return "\n".join(lines), total
 
 
-def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("--check", action="store_true", help="report only; exit 1 if links are missing")
-    args = parser.parse_args(argv)
-
-    table = symbols()
+def link_record(docs: Path, check: bool) -> int:
+    """Link one record's symbols; return the number of links missing (or added)."""
+    table = symbols(docs / "concepts.md")
     if not table:
-        print(f"no symbols defined in {CONCEPTS.name}")
+        print(f"{docs.name}: no symbols defined in concepts.md")
         return 0
     missing = 0
-    for page in sorted(DOCS.glob("*.md")):
+    for page in sorted(docs.glob("*.md")):
         text, count = link_page(page, table)
         if count:
             missing += count
-            print(f"{page.name}: {count} unlinked symbol use(s)")
-            if not args.check:
+            print(f"{docs.name}/{page.name}: {count} unlinked symbol use(s)")
+            if not check:
                 page.write_text(text, encoding="utf-8")
     symbols_list = ", ".join(f"{s} → {i}" for s, i in table.items())
-    if args.check:
-        print(f"{'OK' if not missing else f'{missing} unlinked'}: symbols {symbols_list}")
-        return 1 if missing else 0
-    print(f"linked {missing} use(s) of: {symbols_list}")
-    return 0
+    if check:
+        print(f"{docs.name}: {'OK' if not missing else f'{missing} unlinked'}: symbols {symbols_list}")
+    else:
+        print(f"{docs.name}: linked {missing} use(s) of: {symbols_list}")
+    return missing
 
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--check", action="store_true", help="report only; exit 1 if links are missing")
+    parser.add_argument("--docs", type=Path, default=None,
+                        help="docs folder (default: every record in docs/records.json)")
+    args = parser.parse_args(argv)
+
+    folders = [args.docs.resolve()] if args.docs else [r.docs for r in records.load()]
+    missing = sum(link_record(docs, args.check) for docs in folders)
+    return 1 if args.check and missing else 0
 
 if __name__ == "__main__":
     sys.exit(main())

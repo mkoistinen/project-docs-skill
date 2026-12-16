@@ -10,9 +10,15 @@ with no external requests, so it works offline in any browser.
 
 Usage (from the project folder)::
 
-    python docs/build_dashboard.py                  # writes dashboard.html next to docs/
-    python docs/build_dashboard.py --out some/where.html
+    python docs/build_dashboard.py              # every record in docs/records.json, else docs/
+    python docs/build_dashboard.py --docs docs/payments --out some/where.html
     python docs/build_dashboard.py --tz Europe/London --title "My Project Map"
+
+Several records: each record in docs/records.json gets its own dashboard. A
+Depends on line may name another record's entry (PAY-DEC-001 citing DEC-114,
+or the reverse); that entry is drawn as an external card, tinted, with
+no inputs of its own, so the dependency is visible without importing the other
+record's whole graph.
 """
 
 from __future__ import annotations
@@ -25,14 +31,18 @@ import sys
 from datetime import datetime
 from pathlib import Path
 
-FILES = ["goals.md", "concepts.md", "decisions.md", "experiments.md", "findings.md", "open-items.md"]
-PREFIX_ORDER = ["OPEN", "FND", "EXP", "CON", "DEC", "Q", "REQ", "GOAL"]
+import records
+
+FILES = ["goals.md", "concepts.md", "decisions.md", "experiments.md", "findings.md", "open-items.md", "roadmap.md"]
+PREFIX_ORDER = ["OPEN", "FND", "EXP", "CON", "DEC", "TASK", "Q", "REQ", "GOAL"]
 TYPE_LABEL = {
     "GOAL": "Goal", "REQ": "Requirement", "Q": "Question", "CON": "Concept",
-    "DEC": "Decision", "EXP": "Experiment", "FND": "Finding", "OPEN": "Open item",
+    "DEC": "Decision", "EXP": "Experiment", "FND": "Finding", "OPEN": "Open item", "TASK": "Task",
 }
-ID_RE = re.compile(r"\b(?:GOAL|REQ|Q|CON|DEC|EXP|FND|OPEN)-\d{3}\b")
-ENTRY_RE = re.compile(r'<a id="((?:GOAL|REQ|Q|CON|DEC|EXP|FND|OPEN)-\d{3})"></a>\s*\n#{1,6}[^\n]*\n')
+# The ID patterns come from records.py, which also adds each record's namespace
+# and any prefix alias the registry names.
+# Any record's ID, for links in a card's text; select() ignores one not on this page.
+ID_RE = re.compile("|".join(r.id_pattern() for r in records.load()))
 COMMENT_RE = re.compile(r"<!--.*?-->", re.DOTALL)
 LINK_RE = re.compile(r"\[([^\]]+)\]\(([^)\s]+)\)")
 
@@ -150,6 +160,16 @@ def field(body: str, name: str) -> str:
     return plain(m.group(1)) if m else ""
 
 
+def estimate(body: str) -> float | None:
+    """Working days from an "Estimate:" field ("2 days", "0.5 d", "1 week", "4 hours"); None if absent or unknown.
+    """
+    m = re.match(r"\s*(\d+(?:\.\d+)?)\s*(d|days?|w|weeks?|h|hours?)?\b", field(body, "Estimate"), re.I)
+    if not m:
+        return None
+    unit = (m.group(2) or "d").lower()[0]
+    return float(m.group(1)) * {"d": 1, "w": 5, "h": 1 / 8}[unit]
+
+
 def classify(prefix: str, body: str) -> tuple[str, str]:
     """Return (state, label). state is one of done, pending, muted, neutral."""
     if prefix == "GOAL":
@@ -165,8 +185,9 @@ def classify(prefix: str, body: str) -> tuple[str, str]:
     if prefix == "Q":
         return "pending", "Unanswered"
     if prefix == "FND":
-        # Confidence is written three ways in practice: `- **Confidence:** Verified`,
-        # `Confidence: **Verified**` in a date line, and `*2026-10-31* · Verified`.
+        # Records write confidence three ways: `- **Confidence:** Verified`, `Confidence:
+        # **Verified**` in the date line, and an older `*2026-10-31* · Verified`.
+        # Reading only the first left most findings "Unrated" though they say.
         conf = field(body, "Confidence")
         if not conf:
             m = (re.search(r"(?<![*\w])Confidence:\s*([^\n]+)", body)
@@ -183,7 +204,7 @@ def classify(prefix: str, body: str) -> tuple[str, str]:
     status = field(body, "Status")
     if prefix == "OPEN" and not status:
         # Open items also say it as `**Status: Resolved …**`, as a plain
-        # `Status: **Open**`, or with no label in the raised line,
+        # `Status: **Open**`, or with no label at all in the raised line,
         # `*Raised 2026-11-01.* **Resolved 2026-11-01** by …`.
         m = (re.search(r"\*\*Status:\s*([^*\n]+)\*\*", body)
              or re.search(r"(?<![*\w])Status:\s*([^\n]+)", body)
@@ -195,9 +216,16 @@ def classify(prefix: str, body: str) -> tuple[str, str]:
     word = label.split()[0] if label else ""
     if prefix == "OPEN":
         state = {"Resolved": "done", "Dropped": "muted", "Superseded": "muted",
-                 "Parked": "muted", "Withdrawn": "muted"}.get(word, "pending")
+                 "Parked": "muted", "Withdrawn": "muted", "Backlogged": "muted"}.get(word, "pending")
     elif prefix == "DEC":
+        if not status:  # the D- log predates Status fields
+            return "done", "Recorded"
         state = {"Active": "done", "Proposed": "pending"}.get(word, "muted")
+    elif prefix == "TASK":
+        # The status's leading phrase: "In progress", "Done 2026-12-11", "To do".
+        # What follows it (a colon, a bracket, a comma) is the hover text.
+        label = re.split(r"\s*[:;(,·—]", status.strip(), maxsplit=1)[0] or "No status"
+        state = {"Done": "done", "Dropped": "muted", "Backlogged": "muted"}.get(word, "pending")
     else:  # EXP
         if not status:  # an entry is written once its run is over; one still going says "Running"
             return "done", "Recorded"
@@ -205,7 +233,11 @@ def classify(prefix: str, body: str) -> tuple[str, str]:
     return state, label
 
 
-def parse(docs: Path) -> list[dict]:
+def parse(docs: Path, record: records.Record | None = None,
+          peers: list[records.Record] = ()) -> list[dict]:
+    record = record or records.find(docs)[0]
+    ENTRY_RE = re.compile(r'<a id="(' + record.id_pattern() + r')"></a>\s*\n#{1,6}[^\n]*\n')
+    DEP_RE = re.compile("|".join(r.id_pattern() for r in (record, *peers)))
     nodes = []
     for name in FILES:
         path = docs / name
@@ -226,22 +258,69 @@ def parse(docs: Path) -> list[dict]:
             deps = []
             dm = re.search(r"^- \*\*Depends on:\*\*(.*)$", body, re.MULTILINE)
             if dm:
-                deps = ID_RE.findall(dm.group(1))
+                deps = DEP_RE.findall(dm.group(1))
                 body = body[:dm.start()] + body[dm.end() + 1:]
             eid = m.group(1)
-            prefix = eid.split("-")[0]
+            prefix = record.base_prefix(eid)
+            prefix = records.entry_type(prefix)
             state, label = classify(prefix, body)
             due, due_note = "", ""
             um = re.search(r"^- \*\*Due:\*\*\s*(\d{4}-\d{2}-\d{2})\s*(?:·\s*)?(.*)$", body, re.MULTILINE)
             if um:
                 due, due_note = um.group(1), plain(um.group(2))
             nodes.append({
-                "id": eid, "prefix": prefix, "type": TYPE_LABEL[prefix], "num": int(eid.split("-")[1]),
+                "id": eid, "prefix": prefix, "type": TYPE_LABEL[prefix], "num": int(eid.rsplit("-", 1)[1]),
                 "title": title, "file": name, "state": state, "label": label,
+                "statusFull": plain(field(body, "Status")).strip(),
                 "deps": list(dict.fromkeys(deps)), "html": render(body.strip()),
                 "text": plain(body)[:4000], "due": due, "dueNote": due_note,
+                "est": estimate(body), "owner": field(body, "Owner").strip(),
             })
     return nodes
+
+
+def add_external(nodes: list[dict], record: records.Record, peers: list[records.Record]) -> None:
+    """Append every peer-record entry that one of `nodes` depends on, as an external card.
+
+    An external card keeps its own state and text but drops its inputs: its
+    graph lives on its own record's dashboard, and pulling it in here would
+    import that record wholesale.
+    """
+    wanted = {d for n in nodes for d in n["deps"]} - {n["id"] for n in nodes}
+    # Every record's entries, each parsed with ITS peers, so a goal's inputs
+    # in another record (a payments goal resting on main-record items) count.
+    every = [record, *peers]
+    parsed = {r.docs: parse(r.docs, r, [o for o in every if o.docs != r.docs]) for r in every}
+    by_id = {n["id"]: n for ns in parsed.values() for n in ns}
+    memo: dict[str, bool] = {}
+    for peer in peers:
+        if not wanted:
+            return
+        theirs = [dict(n) for n in parsed[peer.docs]]
+
+        def unsettled(i: str) -> bool:
+            # A goal or question is only as settled as its inputs, all the way
+            # down, within its own record. Dropping its inputs below must not
+            # make an unfinished goal look finished on this record's map.
+            if i not in memo:
+                memo[i] = False                     # cycle guard
+                n = by_id.get(i)
+                memo[i] = bool(n) and (n["state"] == "pending" or (
+                    n["prefix"] in ("GOAL", "Q") and any(unsettled(d) for d in n["deps"])))
+            return memo[i]
+
+        for n in theirs:
+            if n["id"] in wanted:
+                wanted.discard(n["id"])
+                rel = Path(peer.docs).relative_to(records.ROOT) / n["file"]
+                if n["prefix"] in ("GOAL", "Q") and n["deps"]:
+                    open_ = sum(unsettled(d) for d in n["deps"])
+                    if open_:
+                        n["state"] = "pending"
+                    n["label"] = f"{len(n['deps']) - open_}/{len(n['deps'])} inputs settled there"
+                n.update(deps=[], ext=True, file=rel.as_posix(),
+                         type=f"{peer.label} · {n['type']}")
+                nodes.append(n)
 
 
 # ---------------------------------------------------------------- Layout
@@ -281,15 +360,15 @@ def layout(nodes: list[dict]) -> list[str]:
             col[n["id"]] = max(0, min(col[c] for c in children[n["id"]]) - 1)
 
     def key(n):
-        return (PREFIX_ORDER.index(n["prefix"]), n["num"])
+        return (n.get("ext", False), PREFIX_ORDER.index(n["prefix"]), n["num"])
 
     ncols = max(col.values(), default=0) + 1
     cols = [sorted([n for n in nodes if col[n["id"]] == c], key=key) for c in range(ncols)]
     for n in nodes:
         n["col"] = col[n["id"]]
 
-    def bary(n, pos, neighbours):
-        ps = [pos[x] for x in neighbours if x in pos]
+    def bary(n, pos, neighbors):
+        ps = [pos[x] for x in neighbors if x in pos]
         return sum(ps) / len(ps) if ps else None
 
     for _ in range(12):
@@ -311,6 +390,65 @@ def layout(nodes: list[dict]) -> list[str]:
         for r, n in enumerate(c):
             n["row"] = r
     return warnings
+
+
+# ---------------------------------------------------------------- Critical path
+
+def critical_path(nodes: list[dict]) -> dict:
+    """Critical-path method over the whole graph, after layout() has cleaned the deps.
+
+    Weight: an unsettled entry's estimate in working days (0 if none). Earliest start is the
+    latest finish among an entry's inputs; latest finish is the earliest latest-start among its
+    users, or the project end for an entry nothing uses. An unsettled entry with no slack is
+    critical, so a pending decision on the critical path is shown as critical too. An arrow is
+    critical when both ends are and the input finishes exactly when the user can start.
+
+    A record with no tasks has no schedule: the end is 0 days and nothing is critical, so its
+    dashboard is drawn as before. An external card (another record's entry) carries its own
+    state and estimate but none of its inputs, as everywhere else on the page.
+    """
+    by_id = {n["id"]: n for n in nodes}
+    kids: dict[str, list[str]] = {n["id"]: [] for n in nodes}
+    for n in nodes:
+        for d in n["deps"]:
+            kids[d].append(n["id"])
+    w = {n["id"]: (n["est"] or 0.0) if n["state"] not in ("done", "muted") else 0.0 for n in nodes}
+    es: dict[str, float] = {}
+
+    def ef(i: str) -> float:
+        if i not in es:
+            es[i] = max((ef(d) for d in by_id[i]["deps"]), default=0.0)
+        return es[i] + w[i]
+
+    end = max((ef(n["id"]) for n in nodes), default=0.0)
+    lf: dict[str, float] = {}
+
+    def late_finish(i: str) -> float:
+        if i not in lf:
+            lf[i] = min((late_finish(k) - w[k] for k in kids[i]), default=end)
+        return lf[i]
+
+    eps = 1e-9
+    crit_edges = []
+    for n in nodes:
+        i = n["id"]
+        slack = late_finish(i) - w[i] - es[i]
+        crit = end > eps and slack < eps and n["state"] not in ("done", "muted")
+        n["cpm"] = {"es": es[i], "ef": es[i] + w[i], "slack": round(slack, 3), "crit": crit}
+    for n in nodes:
+        for d in n["deps"]:
+            if n["cpm"]["crit"] and by_id[d]["cpm"]["crit"] and abs(by_id[d]["cpm"]["ef"] - n["cpm"]["es"]) < eps:
+                crit_edges.append(f"{d}>{n['id']}")
+    tasks = [n for n in nodes if n["prefix"] == "TASK" and not n.get("ext")]
+    return {
+        "end": end,
+        "effort": sum(w[n["id"]] for n in tasks),
+        "edges": crit_edges,
+        "tasks": len(tasks),
+        "open": sum(1 for n in tasks if n["state"] == "pending"),
+        "critTasks": sum(1 for n in tasks if n["cpm"]["crit"]),
+        "unestimated": [n["id"] for n in tasks if n["state"] == "pending" and n["est"] is None],
+    }
 
 
 # ---------------------------------------------------------------- Status block from README
@@ -349,20 +487,33 @@ def default_title(docs: Path) -> str:
 
 
 def build(docs: Path, out: Path, title: str | None = None, tz: str | None = None) -> int:
-    nodes = parse(docs)
+    record, peers = records.find(docs)
+    nodes = parse(docs, record, peers)
+    add_external(nodes, record, peers)
     warnings = layout(nodes)
+    cp = critical_path(nodes)
     data = {
         "nodes": nodes,
+        "critical": cp,
         "status": readme_status(docs),
         "built": _now(tz).strftime("%Y-%m-%d %H:%M %Z"),
     }
-    payload = json.dumps(data, ensure_ascii=False).replace("</", "<\\/")
+    # Every "<" as \u003c, the same character to JSON and to JS. Escaping
+    # only "</" was not enough: an entry quoting an SSI directive ("<!--#")
+    # put "<!--" inside the <script>, where the HTML parser treats it as an
+    # escape and no longer ends the script at its "</script>"; the design
+    # dashboard rendered with no cards (2026-12-15).
+    payload = json.dumps(data, ensure_ascii=False).replace("<", "\\u003c")
     page = TEMPLATE.replace("__TITLE__", html.escape(title or default_title(docs)))
     out.write_text(page.replace("/*__DATA__*/null", payload), encoding="utf-8")
     for w in warnings:
         print("warning:", w, file=sys.stderr)
     edges = sum(len(n["deps"]) for n in nodes)
-    print(f"wrote {out} ({len(nodes)} cards, {edges} arrows)")
+    ext = sum(1 for n in nodes if n.get("ext"))
+    shown = out.relative_to(Path.cwd()) if out.is_relative_to(Path.cwd()) else out
+    sched = (f"; critical path {cp['end']:g} days, {cp['critTasks']} of {cp['open']} open tasks critical"
+             if cp["tasks"] else "")
+    print(f"wrote {shown} ({len(nodes) - ext} cards, {ext} external, {edges} arrows{sched})")
     return 1 if warnings else 0
 
 
@@ -377,16 +528,17 @@ TEMPLATE = r"""<!doctype html>
   --bg:#f6f7f9; --panel:#ffffff; --card:#ffffff; --line:#d5d9e0; --text:#1d2330; --muted:#667085;
   --edge:#9aa3b2; --edge-hl:#2f6feb; --done:#1f9d55; --pending:#c98a0c; --muted-c:#98a2b3; --neutral:#2f6feb;
   --bad:#d64545; --orange:#e8590c; --amber:#e3a008; --chip:#eef1f5; --shadow:0 1px 2px rgba(16,24,40,.06);
+  --crit:#c2255c;
 }
 @media (prefers-color-scheme: dark){ :root:not([data-theme="light"]){
   --bg:#0d1117; --panel:#161b22; --card:#161b22; --line:#30363d; --text:#e6edf3; --muted:#8b949e;
   --edge:#5b636e; --edge-hl:#58a6ff; --done:#3fb950; --pending:#d29922; --muted-c:#6e7681; --neutral:#58a6ff;
-  --bad:#f85149; --orange:#f0883e; --amber:#e3b341; --chip:#21262d; --shadow:none;
+  --bad:#f85149; --orange:#f0883e; --amber:#e3b341; --chip:#21262d; --shadow:none; --crit:#f778ba;
 }}
 :root[data-theme="dark"]{
   --bg:#0d1117; --panel:#161b22; --card:#161b22; --line:#30363d; --text:#e6edf3; --muted:#8b949e;
   --edge:#5b636e; --edge-hl:#58a6ff; --done:#3fb950; --pending:#d29922; --muted-c:#6e7681; --neutral:#58a6ff;
-  --bad:#f85149; --orange:#f0883e; --amber:#e3b341; --chip:#21262d; --shadow:none;
+  --bad:#f85149; --orange:#f0883e; --amber:#e3b341; --chip:#21262d; --shadow:none; --crit:#f778ba;
 }
 *{box-sizing:border-box}
 html,body{margin:0;height:100%;background:var(--bg);color:var(--text);
@@ -414,13 +566,23 @@ svg{position:absolute;left:0;top:0;overflow:visible}
   border-radius:6px;padding:8px 10px;cursor:pointer;box-shadow:var(--shadow);transition:opacity .12s}
 .card.done{border-left-color:var(--done)} .card.pending{border-left-color:var(--pending)}
 .card.neutral{border-left-color:var(--neutral)} .card.muted{border-left-color:var(--muted-c);opacity:.75}
+.card.ext{background:var(--bg);border-style:solid dotted dotted solid} .card.ext .type{font-style:italic}
 .card .top{display:flex;justify-content:space-between;align-items:baseline;gap:6px}
 .card .id{font:600 12px ui-monospace,SFMono-Regular,Menlo,monospace}
+/* Copy-ID button beside each ID, on the card and in the panel, for citing an entry quickly. */
+.cbtn{display:inline-flex;align-items:center;justify-content:center;width:16px;height:16px;padding:0;margin-left:4px;
+  border:0;border-radius:3px;background:none;color:var(--muted);cursor:pointer;vertical-align:-2px}
+.cbtn:hover{color:var(--text);background:var(--chip)} .cbtn.ok{color:var(--done)}
+/* static: the page's `svg{position:absolute}` rule is for the graph and would
+   throw the icon to the card's corner. */
+.cbtn svg{position:static;width:12px;height:12px;overflow:hidden}
+.head h2 .cbtn{width:20px;height:20px;vertical-align:-3px} .head h2 .cbtn svg{width:14px;height:14px}
 .card .type{font-size:11px;color:var(--muted)}
 .card .title{margin:3px 0 6px;font-weight:600;line-height:1.3;display:-webkit-box;-webkit-line-clamp:2;
   -webkit-box-orient:vertical;overflow:hidden}
-.pills{display:flex;gap:6px;flex-wrap:wrap}
-.pill{font-size:11px;padding:1px 7px;border-radius:10px;background:var(--chip);white-space:nowrap}
+.pills{display:flex;gap:6px;flex-wrap:wrap;min-width:0;max-width:100%}
+.pill{font-size:11px;padding:1px 7px;border-radius:10px;background:var(--chip);white-space:nowrap;
+  max-width:100%;overflow:hidden;text-overflow:ellipsis;box-sizing:border-box}
 .pill.done{color:var(--done)} .pill.pending{color:var(--pending)} .pill.muted{color:var(--muted-c)}
 .pill.neutral{color:var(--neutral)} .pill.bad{color:var(--bad)}
 .pill::before{content:"";display:inline-block;width:6px;height:6px;border-radius:50%;background:currentColor;
@@ -542,6 +704,31 @@ path.edge.pend.hl{stroke:var(--edge-hl);stroke-opacity:1}
 #nextbtn{white-space:nowrap}
 #nextbox .nx .who{font-size:11px;padding:1px 6px;border-radius:9px;background:var(--chip);color:var(--muted);align-self:start;white-space:nowrap}
 #statusbox a{color:var(--edge-hl)}
+/* critical path and roadmap: only on a record with tasks */
+body.showcrit .card.crit{box-shadow:0 0 0 2px var(--crit)}
+body.showcrit path.edge.crit{stroke:var(--crit);stroke-opacity:1;stroke-width:2.4}
+body.showcrit #canvas.focus path.edge.crit:not(.hl){opacity:.35}
+.pill.crit{color:var(--crit)} .pill.est{color:var(--muted)}
+.cswatch{display:inline-block;width:16px;height:3px;background:var(--crit);vertical-align:3px;margin-right:5px}
+.sched{margin:8px 0;padding:6px 10px;border-left:3px solid var(--muted-c);background:var(--chip);border-radius:4px;font-size:12px}
+.sched.crit{border-left-color:var(--crit)}
+#roadbox{display:none;position:fixed;left:16px;bottom:16px;width:min(820px,calc(100% - 32px));max-height:70%;
+  overflow:auto;background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:10px 14px;z-index:9}
+#roadbox.open{display:block}
+#roadbox h3{margin:2px 0 4px;font-size:14px}
+#roadbox table{border-collapse:collapse;width:100%;font-size:12px;margin-top:6px}
+#roadbox th,#roadbox td{border-bottom:1px solid var(--line);padding:4px 6px;text-align:left;vertical-align:top}
+#roadbox td:first-child{white-space:nowrap}
+#roadbox th{color:var(--muted);font-weight:600;font-size:11px;text-transform:uppercase;letter-spacing:.04em}
+#roadbox td.num{text-align:right;white-space:nowrap;font-variant-numeric:tabular-nums}
+#roadbox tr[data-goto]{cursor:pointer}
+#roadbox tr[data-goto]:hover td{background:var(--chip)}
+#roadbox tr.crit td:first-child{box-shadow:inset 3px 0 0 var(--crit)}
+#roadbox tr.done td{color:var(--muted)}
+#roadbox .bar{position:relative;height:10px;min-width:160px;background:var(--chip);border-radius:3px}
+#roadbox .bar span{position:absolute;top:0;height:10px;border-radius:3px;background:var(--neutral);opacity:.75}
+#roadbox tr.crit .bar span{background:var(--crit);opacity:1}
+#roadbox .bar i{position:absolute;top:0;height:10px;border-radius:3px;border:1px dashed var(--muted-c)}
 </style>
 </head>
 <body>
@@ -553,6 +740,7 @@ path.edge.pend.hl{stroke:var(--edge-hl);stroke-opacity:1}
     <span><span class="dot" style="background:var(--pending)"></span>waiting / inferred</span>
     <span><span class="dot" style="background:var(--neutral)"></span>goal / requirement</span>
     <span><span class="lswatch"></span>amber arrow = from an unsettled card</span>
+    <span id="critlegend" hidden><span class="cswatch"></span>critical path</span>
   </div>
   <div class="tools">
     <select id="goalpick" aria-label="Focus on a goal" title="Focus on a goal: show it and everything it depends on"><option value="">Focus on…</option></select>
@@ -560,6 +748,8 @@ path.edge.pend.hl{stroke:var(--edge-hl);stroke-opacity:1}
     <input type="search" id="q" placeholder="Search cards…">
     <label class="ftoggle" title="Hide settled cards (done, verified, superseded) and join the arrows across them"><input type="checkbox" id="unsettled"> Unsettled only<span id="ucount" class="muted"></span></label>
     <button id="duebtn" hidden title="Focus on unsettled cards due within 90 days"></button>
+    <label class="ftoggle" id="critlabel" hidden title="Outline the unfinished work with no slack, and the arrows between it"><input type="checkbox" id="critchk" checked> Critical path</label>
+    <button id="roadbtn" hidden title="Tasks in schedule order, with the critical path">Roadmap</button>
     <button id="statusbtn">Status</button>
     <div class="seg" id="theme" role="group" aria-label="Color scheme">
       <button data-mode="system">System</button><button data-mode="light">Light</button><button data-mode="dark">Dark</button>
@@ -583,6 +773,7 @@ path.edge.pend.hl{stroke:var(--edge-hl);stroke-opacity:1}
 <aside id="panel"></aside>
 <div id="statusbox"></div>
 <div id="nextbox" role="dialog" aria-label="Next up"></div>
+<div id="roadbox"></div>
 <script>
 const DATA = /*__DATA__*/null;
 const W=262, H=92, GAP=150, ROWGAP=34, PADX=20, TOP=40;
@@ -592,24 +783,63 @@ nodes.forEach(n=>n.deps.forEach(d=>byId.get(d).children.push(n.id)));
 const canvas = document.getElementById('canvas'), svg = document.getElementById('edges');
 const wrap = document.getElementById('wrap'), root = document.documentElement;
 const esc = s => s.replace(/[&<>"]/g, c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
-const PREFIX_ORDER = ['OPEN','FND','EXP','CON','DEC','Q','REQ','GOAL'];
+// Copy-ID buttons. The clipboard API where the page allows it, a hidden
+// textarea where it does not (some browsers refuse it on a file:// page).
+const COPY_SVG = '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><rect x="5.5" y="5.5" width="8" height="8" rx="1.5"/><path d="M10.5 3.5v-1a1 1 0 0 0-1-1h-6a1 1 0 0 0-1 1v6a1 1 0 0 0 1 1h1"/></svg>';
+const OK_SVG = '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M3 8.5l3 3 7-7"/></svg>';
+const copyBtn = id => `<button class="cbtn" data-copy="${id}" title="Copy ${id}" aria-label="Copy ${id}">${COPY_SVG}</button>`;
+function copyText(text){
+  if (navigator.clipboard && window.isSecureContext) return navigator.clipboard.writeText(text);
+  const t = document.createElement('textarea'); t.value = text; t.style.position = 'fixed'; t.style.opacity = '0';
+  document.body.appendChild(t); t.select(); const ok = document.execCommand('copy'); t.remove();
+  return ok ? Promise.resolve() : Promise.reject(new Error('copy refused'));
+}
+document.addEventListener('click', e=>{
+  const b = e.target.closest('.cbtn'); if (!b) return;
+  e.stopPropagation(); e.preventDefault();
+  copyText(b.dataset.copy).then(()=>{
+    b.classList.add('ok'); b.innerHTML = OK_SVG; b.title = 'Copied';
+    setTimeout(()=>{ b.classList.remove('ok'); b.innerHTML = COPY_SVG; b.title = 'Copy '+b.dataset.copy; }, 1200);
+  }, ()=>{ b.title = 'Could not copy'; });
+}, true);
+const PREFIX_ORDER = ['OPEN','FND','EXP','CON','DEC','TASK','Q','REQ','GOAL'];
 const isSettled = n => n.state==='done' || n.state==='muted';
 
 // ---- stats
-const count = (p, st) => nodes.filter(n=>n.prefix===p && (!st || n.state===st)).length;
+// External cards (another record's entries this one depends on) are drawn but not counted.
+const count = (p, st) => nodes.filter(n=>!n.ext && n.prefix===p && (!st || n.state===st)).length;
 // Each group shows its total first, so a glance shows whether anything was added since last time.
 const stats = [
   ['Open items', `${count('OPEN')}`, `${count('OPEN','pending')} waiting · ${count('OPEN','done')} resolved`],
   ['Findings', `${count('FND')}`, `${count('FND','done')} verified · ${count('FND','pending')} inferred/partly`],
   ['Questions', `${count('Q')}`, `${count('Q','pending')} unanswered`],
-  ['Decisions', `${count('DEC')}`, `${count('DEC','done')} active · ${count('DEC','pending')} proposed`],
+  ['Decisions', `${count('DEC')}`, `${count('DEC','done')} recorded/active · ${count('DEC','pending')} proposed`],
 ];
-document.getElementById('stats').innerHTML = `<span>Cards: <b>${nodes.length}</b></span>`
+const CP = DATA.critical || {end:0, effort:0, edges:[], tasks:0, open:0, critTasks:0, unestimated:[]};
+const critEdges = new Set(CP.edges);
+const fmtD = d => (Math.round(d*10)/10).toString();
+if (CP.tasks) stats.push(['Tasks', `${CP.tasks}`, `${CP.tasks-CP.open} done · ${CP.critTasks} critical`],
+  ['Critical path', `${fmtD(CP.end)} d`, `${fmtD(CP.effort)} d total effort${CP.unestimated.length ? ' · '+CP.unestimated.length+' unestimated' : ''}`]);
+const nExt = nodes.filter(n=>n.ext).length;
+document.getElementById('stats').innerHTML = `<span>Cards: <b>${nodes.length - nExt}</b>${nExt ? ` (+${nExt} from other records)` : ''}</span>`
   + stats.map(([k,t,v])=>`<span>${k}: <b>${t}</b> (${v})</span>`).join('')
   + `<span>Built ${esc(DATA.built)}</span>`;
 
 // ---- cards (created once; render() positions or hides them)
-const pendingDeps = n => n.deps.filter(d=>byId.get(d).state==='pending').length;
+// An input counts as unsettled if it is pending, or if it is a goal or a
+// question whose own inputs are not all settled, followed down the chain: a
+// goal is only as finished as the work under it.
+const openMemo = new Map();
+const isOpen = id => {
+  if (openMemo.has(id)) return openMemo.get(id);
+  openMemo.set(id, false);                      // cycle guard
+  const n = byId.get(id);
+  const v = !!n && (n.state === 'pending' ||
+    ((n.prefix === 'GOAL' || n.prefix === 'Q') && n.deps.some(isOpen)));
+  openMemo.set(id, v);
+  return v;
+};
+const pendingDeps = n => n.deps.filter(isOpen).length;
 // ---- due dates: "- **Due:** YYYY-MM-DD · why" in an entry. Compared with the day the page is viewed.
 const DAY = 86400000;
 const today = (()=>{ const d = new Date(); return Date.UTC(d.getFullYear(), d.getMonth(), d.getDate()); })();
@@ -626,7 +856,7 @@ function dueInfo(n){
 }
 for (const n of nodes) {
   const el = document.createElement('div');
-  el.className = 'card '+n.state; el.id = 'card-'+n.id;
+  el.className = 'card '+n.state+(n.ext ? ' ext' : ''); el.id = 'card-'+n.id;
   el.style.width=W+'px'; el.style.height=H+'px';
   const p = pendingDeps(n), total = n.deps.length;
   let extra = '';
@@ -635,14 +865,20 @@ for (const n of nodes) {
   } else if (p) {
     extra = `<span class="pill bad">${p} input${p>1?'s':''} pending</span>`;
   }
+  if (n.prefix==='TASK' && n.state==='pending') {
+    extra = (n.est!=null ? `<span class="pill est" title="Estimate">${fmtD(n.est)} d</span>` : `<span class="pill est">no estimate</span>`)
+      + (n.cpm.crit ? `<span class="pill crit">critical</span>` : `<span class="pill est" title="Days this task can slip without delaying the end">slack ${fmtD(n.cpm.slack)} d</span>`)
+      + (p ? `<span class="pill bad" title="Inputs not settled">${p} blocked</span>` : '');
+  }
+  if (CP.tasks && n.cpm && n.cpm.crit) el.classList.add('crit');
   const di = dueInfo(n);
   if (di && di.soon) el.classList.add('due-'+di.cls);
   const corner = di ? `<span class="due ${di.cls}" title="Due ${esc(n.due)}${n.dueNote ? ': '+esc(n.dueNote) : ''}">${di.settled ? 'Was due' : 'Due'} ${di.short}</span>`
                     : `<span class="type">${n.type}</span>`;
-  el.innerHTML = `<div class="top"><span class="id">${n.id}</span>${corner}</div>
+  el.innerHTML = `<div class="top"><span class="id">${n.id}${copyBtn(n.id)}</span>${corner}</div>
     <button class="fbtn" title="Focus on this card. Shift-click to pick several cards and focus on them together." aria-label="Focus on ${n.id}">◎</button>
     <div class="title" title="${esc(n.title)}">${esc(n.title)}</div>
-    <div class="pills"><span class="pill ${n.state}" title="${esc(n.label)}">${esc(n.label.replace(/ \(.*\)$/, n.label.length>22?' *':'$&'))}</span>${extra}</div>`;
+    <div class="pills"><span class="pill ${n.state}" title="${esc(n.statusFull || n.label)}">${esc(n.label.replace(/ \(.*\)$/, n.label.length>22?' *':'$&'))}</span>${extra}</div>`;
   el.addEventListener('mouseenter',()=>{ if(!selected) highlight(n.id); });
   el.addEventListener('mouseleave',()=>{ if(!selected) clearHighlight(); });
   el.addEventListener('click',e=>{ e.stopPropagation(); select(n.id); });
@@ -760,7 +996,7 @@ function render(){
 // Rules: (1) arrows FROM the same card share one path and split only where they diverge:
 // one exit port per card, and one vertical trunk per source in each gap. Each target gets
 // its own entry port and arrowhead. (2) Paths favor the middle of a gap between columns,
-// or of the space between rows, and build outward from there (centre, +1, -1, +2, -2 ...).
+// or of the space between rows, and build outward from there (center, +1, -1, +2, -2 ...).
 // (3) A horizontal run that crosses another source's vertical run draws a small hop.
 const NS='http://www.w3.org/2000/svg';
 const dist = (a,b) => Math.hypot(a[0]-b[0], a[1]-b[1]);
@@ -814,7 +1050,7 @@ function route(cols, maxRows){
       e.T1 = addTrunk(t.col-1, s.id, e.sy, e.ty);
     }
   }
-  // Lanes: centre of the gap first, then alternate outward. Longest trunks claim the middle.
+  // Lanes: center of the gap first, then alternate outward. Longest trunks claim the middle.
   const STEP = 9, maxSlots = Math.max(1, Math.floor((GAP-24)/STEP));
   const slotOrder = [0];
   for (let i=1; slotOrder.length<maxSlots; i++) { slotOrder.push(i); if (slotOrder.length<maxSlots) slotOrder.push(-i); }
@@ -871,7 +1107,8 @@ function route(cols, maxRows){
   for (const e of edges) {
     const p = document.createElementNS(NS,'path');
     p.setAttribute('d', pathD(e.pts, e.s.id)); p.setAttribute('marker-end','url(#arr)');
-    p.setAttribute('class','edge'+(e.s.state==='pending'?' pend':'')+(view.ctx.has(e.t.id)?' ctx':''));
+    p.setAttribute('class','edge'+(e.s.state==='pending'?' pend':'')+(view.ctx.has(e.t.id)?' ctx':'')
+      +(critEdges.has(e.s.id+'>'+e.t.id)?' crit':''));
     svg.appendChild(p); e.el = p;
   }
 }
@@ -956,12 +1193,20 @@ function select(id, scroll){
     : focusIds.length ? 'Show only this card and what it depends on (Shift-click to add it to the focus)'
     : 'Show only this card and what it depends on (Shift-click to pick it, to focus on several cards together)';
   panel.innerHTML = `<div class="head"><div><div class="meta">${n.type} · ${n.file}</div>
-      <h2>${n.id} — ${esc(n.title)}</h2></div>
+      <h2>${n.id}${copyBtn(n.id)} — ${esc(n.title)}</h2></div>
       <div class="pbtns"><button id="pfocus" title="${fTitle}">${fLabel}</button>
       <button class="x" id="pclose" title="Close" aria-label="Close">✕</button></div></div>
     <div class="pills"><span class="pill ${n.state}">${esc(n.label)}</span>
       ${pend? `<span class="pill bad">${pend} input${pend>1?'s':''} pending</span>`:''}</div>
     ${(()=>{ const d = dueInfo(n); return d ? `<div class="duebox ${d.cls}"><b>Due ${esc(n.due)}</b> (${d.settled ? 'settled' : d.rel})${n.dueNote ? ' · '+esc(n.dueNote) : ''}</div>` : ''; })()}
+    ${(()=>{ const c = n.cpm; if (!CP.tasks || !c || (n.est==null && !c.crit && n.prefix!=='TASK')) return '';
+      const parts = [];
+      if (n.est!=null) parts.push(`<b>Estimate ${fmtD(n.est)} d</b>`);
+      else if (n.prefix==='TASK') parts.push('<b>No estimate</b>');
+      if (n.owner) parts.push('Owner: '+esc(n.owner));
+      if (n.state==='pending') parts.push(`earliest start day ${fmtD(c.es)}, finish day ${fmtD(c.ef)}`,
+        c.crit ? '<b>critical</b>: no slack' : `slack ${fmtD(c.slack)} d`);
+      return `<div class="sched ${c.crit?'crit':''}">${parts.join(' · ')}</div>`; })()}
     <div class="sec">Depends on (${n.deps.length})</div>
     ${n.deps.length? n.deps.map(rel).join('') : '<div class="meta">Nothing. This is a foundation.</div>'}
     <div class="sec">Used by (${n.children.length})</div>
@@ -1136,21 +1381,26 @@ let nextTab = 'all';
 const isOpenGoal = n => n && n.prefix === 'GOAL' && !isSettled(n);
 // Work to start: open items, questions, running experiments, proposed decisions.
 // Not findings: "Observed once" is a confidence level, not a task.
-const isTask = n => n && !n.ext && n.state === 'pending' && ['OPEN','Q','EXP','DEC'].includes(n.prefix);
+const isTask = n => n && !n.ext && n.state === 'pending' && ['OPEN','Q','EXP','DEC','TASK'].includes(n.prefix);
 const leftUnder = new Map();
 function pendingUnder(gid){
   if (leftUnder.has(gid)) return leftUnder.get(gid);
   const seen = new Set(), st = [gid]; let c = 0;
   while (st.length) { const i = st.pop(); for (const d of (byId.get(i)?.deps || [])) {
     if (seen.has(d)) continue; seen.add(d); const m = byId.get(d); if (!m) continue;
-    if (m.state === 'pending' && ['OPEN','Q','EXP','DEC'].includes(m.prefix)) c++; st.push(d); } }
+    if (m.state === 'pending' && ['OPEN','Q','EXP','DEC','TASK'].includes(m.prefix)) c++; st.push(d); } }
   leftUnder.set(gid, c); return c;
 }
+// Who a card waits on: a task's Owner, else an entry's "Waiting on:". The first
+// capitalized word names them ("Dana, with Claude for the code" -> Dana); one
+// waiting on nobody is Claude's to move.
 function whoFor(n){
-  // Whoever the entry's "Waiting on:" names first; none, or "nobody", is Unassigned.
-  const m = /Waiting on:\s*([^·\n]+)/.exec(n.text || '');
-  const w = m ? (m[1].trim().match(/^[A-Za-z][\w.-]*/) || [''])[0] : '';
-  return !w || /^nobody$/i.test(w) ? 'Unassigned' : w[0].toUpperCase() + w.slice(1);
+  const src = n.prefix === 'TASK' ? (n.owner || '') : ((/Waiting on:\s*([^·\n]+)/.exec(n.text || '') || [])[1] || '');
+  const w = src.trim();
+  if (!w) return 'Unassigned';
+  if (/^nobody/i.test(w)) return 'Claude';
+  const m = /^[A-Z][\w'-]*/.exec(w);
+  return m ? m[0].replace(/'s$/, '') : 'Other';
 }
 function rankLeaves(){
   const inView = new Set(focusIds.length ? view.ids.filter(i=>!view.ctx.has(i)) : nodes.map(n=>n.id));
@@ -1185,12 +1435,11 @@ function drawNext(){
   const all = rankLeaves();
   const counts = {all: all.length};
   all.forEach(r=>counts[r.who] = (counts[r.who] || 0) + 1);
-  // A tab per person named, busiest first (up to five), then Unassigned.
-  const people = Object.keys(counts).filter(k=>k!=='all' && k!=='Unassigned').sort((a,b)=>counts[b]-counts[a]).slice(0,5);
-  if (nextTab !== 'all' && !counts[nextTab]) nextTab = 'all';
+  const names = Object.keys(counts).filter(k=>!['all','Other','Unassigned'].includes(k)).sort((a,b)=>counts[b]-counts[a] || a.localeCompare(b));
   const list = (nextTab === 'all' ? all : all.filter(r=>r.who === nextTab)).slice(0, 15);
-  const tabs = [['all','All'], ...people.map(p=>[p,p]), ...(counts.Unassigned ? [['Unassigned','Unassigned']] : [])].map(([k,l])=>
-    `<button data-ntab="${k}" class="${nextTab===k?'on':''}">${l} ${counts[k]}</button>`).join('');
+  const tabs = [['all','All'], ...names.map(k=>[k,k]), ['Other','Other'], ['Unassigned','Unassigned']]
+    .filter(([k])=>k === 'all' || counts[k]).map(([k,l])=>
+    `<button data-ntab="${k}" class="${nextTab===k?'on':''}">${l} ${counts[k] || 0}</button>`).join('');
   const scope = focusIds.length ? `within the focus on ${focusIds.join(', ')}` : 'across the whole map';
   const rows = list.map((r,i)=>{
     const why = [];
@@ -1208,7 +1457,8 @@ function drawNext(){
 }
 document.getElementById('nextbtn').addEventListener('click', e=>{
   e.stopPropagation(); const open = !nb.classList.contains('open');
-  if (open) drawNext(); nb.classList.toggle('open', open);
+  if (open) { drawNext(); document.getElementById('roadbox').classList.remove('open'); }
+  nb.classList.toggle('open', open);
 });
 nb.addEventListener('click', e=>{
   const t = e.target.closest('[data-ntab]');
@@ -1216,10 +1466,43 @@ nb.addEventListener('click', e=>{
   if (e.target.closest('#nclose')) { e.stopPropagation(); nb.classList.remove('open'); }
 });
 
+// ---- critical path toggle and roadmap list (only where the record has tasks)
+const critchk = document.getElementById('critchk');
+function setCrit(on){ document.body.classList.toggle('showcrit', on); critchk.checked = on;
+  try { localStorage.setItem('rp-crit', on ? '1' : '0'); } catch(_){} }
+let critSaved = '1'; try { critSaved = localStorage.getItem('rp-crit') ?? '1'; } catch(_){}
+setCrit(!!CP.tasks && critSaved !== '0');
+critchk.addEventListener('change', ()=>setCrit(critchk.checked));
+const rb = document.getElementById('roadbox');
+(function roadmap(){
+  const tasks = nodes.filter(n=>n.prefix==='TASK' && !n.ext)
+    .sort((a,b)=>(a.state==='done')-(b.state==='done') || a.cpm.es-b.cpm.es || a.cpm.slack-b.cpm.slack || a.num-b.num);
+  if (!tasks.length) return;
+  for (const id of ['critlegend','critlabel','roadbtn']) document.getElementById(id).hidden = false;
+  const end = Math.max(CP.end, 1);
+  const rows = tasks.map(n=>{
+    const c = n.cpm, live = n.state==='pending';
+    const bar = live ? (n.est!=null
+      ? `<div class="bar" title="day ${fmtD(c.es)} to ${fmtD(c.ef)}"><span style="left:${c.es/end*100}%;width:${Math.max(n.est/end*100,1.5)}%"></span></div>`
+      : `<div class="bar" title="no estimate"><i style="left:${c.es/end*100}%;width:6%"></i></div>`) : '';
+    return `<tr data-goto="${n.id}" class="${c.crit?'crit':''} ${n.state}">
+      <td><b>${n.id}</b></td><td>${esc(n.title)}</td><td>${esc(n.owner||'')}</td>
+      <td class="num">${n.est!=null ? fmtD(n.est)+' d' : '?'}</td>
+      <td class="num">${live ? 'day '+fmtD(c.es) : ''}</td>
+      <td class="num">${live ? (c.crit ? '<b style="color:var(--crit)">critical</b>' : fmtD(c.slack)+' d') : ''}</td>
+      <td>${esc(n.label)}</td><td>${bar}</td></tr>`;
+  }).join('');
+  rb.innerHTML = `<button class="close" id="rclose">✕</button><h3>Roadmap</h3>
+    <div class="muted">${CP.open} open task${CP.open===1?'':'s'} · critical path ${fmtD(CP.end)} working days if independent tasks run in parallel · ${fmtD(CP.effort)} days of effort in all${CP.unestimated.length ? ' · no estimate yet: '+CP.unestimated.join(', ') : ''}. Click a row to open its card.</div>
+    <table><thead><tr><th>ID</th><th>Task</th><th>Owner</th><th>Est.</th><th>Start</th><th>Slack</th><th>Status</th><th>Schedule</th></tr></thead><tbody>${rows}</tbody></table>`;
+  document.getElementById('roadbtn').onclick = e=>{ e.stopPropagation(); document.getElementById('statusbox').classList.remove('open'); nb.classList.remove('open'); rb.classList.toggle('open'); };
+  document.getElementById('rclose').onclick = ()=>rb.classList.remove('open');
+})();
+
 // ---- status box and theme
 const sb = document.getElementById('statusbox');
 sb.innerHTML = '<button class="close" id="sclose">✕</button>' + (DATA.status || '<p>No status section in README.md.</p>');
-document.getElementById('statusbtn').onclick = ()=>sb.classList.toggle('open');
+document.getElementById('statusbtn').onclick = ()=>{ rb.classList.remove('open'); sb.classList.toggle('open'); };
 document.getElementById('sclose').onclick = ()=>sb.classList.remove('open');
 function setMode(mode){
   if (mode === 'light' || mode === 'dark') root.dataset.theme = mode; else { delete root.dataset.theme; mode = 'system'; }
@@ -1256,14 +1539,19 @@ addEventListener('resize', setH);
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    here = Path(__file__).resolve().parent
-    parser.add_argument("--docs", type=Path, default=here, help="docs folder (default: this script's folder)")
-    parser.add_argument("--out", type=Path, default=here.parent / "dashboard.html", help="output HTML file")
+    parser.add_argument("--docs", type=Path, default=None,
+                        help="docs folder (default: every record in docs/records.json)")
+    parser.add_argument("--out", type=Path, default=None,
+                        help="output HTML file (default: the record's dashboard in docs/records.json)")
     parser.add_argument("--title", default=None, help="page title (default: '<README heading> Map')")
     parser.add_argument("--tz", default=None, help="IANA time zone for the build stamp, e.g. Europe/London")
     args = parser.parse_args(argv)
-    return build(args.docs, args.out, args.title, args.tz)
-
+    if args.docs:
+        record, _ = records.find(args.docs)
+        return build(record.docs, args.out or record.dashboard, args.title, args.tz)
+    if args.out or args.title:
+        parser.error("--out and --title need --docs")
+    return max((build(r.docs, r.dashboard, None, args.tz) for r in records.load()), default=0)
 
 if __name__ == "__main__":
     sys.exit(main())

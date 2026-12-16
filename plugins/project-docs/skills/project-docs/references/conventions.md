@@ -11,6 +11,7 @@ How to write good entries in each file of the project record. Read this when add
 - [experiments.md: EXP-](#experimentsmd-exp-)
 - [findings.md: FND-](#findingsmd-fnd-)
 - [open-items.md: OPEN-](#open-itemsmd-open-)
+- [roadmap.md: TASK-](#roadmapmd-task-)
 - [README.md: Status and History](#readmemd-status-and-history)
 - [Superseding and correcting](#superseding-and-correcting)
 - [Diagrams](#diagrams)
@@ -27,7 +28,7 @@ How to write good entries in each file of the project record. Read this when add
   ```
 
   Both are needed. GitHub, VS Code and MkDocs follow the `<a id>` anchor, but Obsidian ignores HTML anchors and matches `#DEC-012` against heading text (case-insensitively), so the heading must be the bare ID. The checker enforces this. Write the title as a statement, not a topic: "Use half-life to parameterize decay", not "Decay".
-- **Next free number.** Never reuse or renumber an ID, even for a withdrawn entry. Gaps break the checker on purpose, so nothing is silently deleted.
+- **Reserved number.** Take every new ID from `python <docs>/next_id.py PREFIX --for "short title"`, never by reading the file for the next free one: two sessions reading at once write the same ID, and the later entry silently takes over the earlier one's citations. Never reuse or renumber an ID, even for a withdrawn entry. Gaps break the checker on purpose, so nothing is silently deleted: a number reserved and then not used, once a higher one exists, gets a short "Never used" entry rather than a release.
 - **Link generously.** Within a file, use `[DEC-004](#DEC-004)`. Across files, use `[FND-007](findings.md#FND-007)`. Every entry should link to whatever caused it or depends on it.
 - **Be concrete.** Give numbers, versions, file and function names, dates (absolute, never "yesterday"), and who decided. Someone reading this in six months without the chat history must be able to follow it.
 - **Record at the moment it happens.** Write the entry in the same task that made the decision or ran the experiment, while the details are at hand. Batching entries for later is how records rot.
@@ -96,6 +97,29 @@ Unresolved questions, known problems, missing pieces, and pending work, includin
 - **Status:** Open, Waiting (say on whom), In progress, Resolved, Dropped.
 - When resolving one, keep the entry, set *Resolved YYYY-MM-DD*, and link what settled it.
 - Questions you asked the user and are waiting on belong here, so they aren't forgotten when the chat ends.
+
+## roadmap.md: TASK-
+
+A task is work toward a goal that someone will do: an imperative title, then its `Depends on` line, then one line with its status, estimate and owner.
+
+```markdown
+<a id="TASK-007"></a>
+### TASK-007
+
+**Move the nightly export onto the new queue**
+
+- **Depends on:** [TASK-004](#TASK-004), [DEC-021](decisions.md#DEC-021)
+- **Status:** In progress · **Estimate:** 1.5 days · **Owner:** Claude
+- **Why:** the export misses rows written after midnight ([FND-031](findings.md#FND-031)).
+- **Change:** the export reads from the queue instead of the table; the cron job goes.
+- **Measured by:** (a) a night with 10,000 late writes exports all of them; (b) the cron entry is removed on the server.
+```
+
+- **One task, one deliverable.** Split anything over about 3 days, so the critical path means something and progress shows.
+- **Estimates are effort, not calendar time.** Waiting on a person or a vendor goes in the body ("blocked until the vendor answers"), or better, as an `OPEN-` entry the task depends on, so the wait shows on the critical path.
+- **Status changes are edits in place:** In progress when work starts, Done with the date and a link to what proved it (`Done 2026-03-04: checks pass, [EXP-018](experiments.md#EXP-018)`). A dropped task stays, as Dropped with why; a deferred one is Backlogged.
+- **The blockers are entries, not prose.** If a task waits on a decision, the decision is a `DEC-` entry with status Proposed (or an `OPEN-` item) in its `Depends on` line; then `next_task.py` and the dashboard both see it.
+- **Done means the Measured by checks passed,** where the project uses them. Say which ones, with the evidence.
 
 ## README.md: Status and History
 
