@@ -1,6 +1,6 @@
 {
   "name": "project-docs",
-  "version": "1.3.0",
+  "version": "1.3.1",
   "description": "Set up and maintain an ID-based project record in docs/: goals, concepts, decisions, experiments, findings, open items and a roadmap of tasks with permanent, reserved IDs, a stdlib-only consistency checker, a dependency-graph dashboard with the critical path, and sub-project records.",
   "author": {
     "name": "mkoistinen"
