@@ -36,7 +36,7 @@ Every entry has a permanent ID (`GOAL-001`, `DEC-007`, `EXP-003`, `FND-012`, `OP
   - **Critical path and Roadmap.** On a record with tasks, the cards and arrows with no slack are outlined, each task shows its slack, and a Roadmap list gives every task in schedule order.
   - **Next up** ranks the leaf tasks, the ones nothing open is waiting on, by how close finishing each brings its nearest goal, with the reason on every row. It follows the focus, and splits by each task's owner.
   - A **copy button** beside every ID, for citing an entry.
-  - **Unsettled only** hides every settled card, in the full map or inside a focus, and joins the arrows across them.
+  - **Show** filters the cards, in the full map or inside a focus: **Unsettled only** hides every settled card, and **Actionable only** keeps just unfinished tasks, open items, proposed decisions and goals not yet reached. Arrows join across the hidden cards.
   - **Due dates.** An entry with a `- **Due:** YYYY-MM-DD · why` line shows its date on the card, tinted red within 30 days, orange within 60 and amber within 90. A "Due soon" button focuses on everything due within 90 days.
   - It has search, a status overlay, and System / Light / Dark themes.
 - **Obsidian-friendly Markdown.** Each entry is an `<a id>` anchor followed by a heading that is exactly the ID, so links work on GitHub, in VS Code, in MkDocs and in Obsidian.
