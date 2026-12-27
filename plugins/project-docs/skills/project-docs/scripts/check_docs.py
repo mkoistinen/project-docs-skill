@@ -41,6 +41,7 @@ import re
 import subprocess
 import sys
 from collections import Counter
+from functools import cache
 from pathlib import Path
 
 import next_id
@@ -72,6 +73,9 @@ def prose(text: str) -> str:
     return INLINE_CODE.sub("", FENCE.sub("", live(text)))
 
 
+# Cached: every link checks its target page's anchors, and parsing the whole
+# page once per link took over ten minutes on a record of about 1,000 entries.
+@cache
 def anchors(path: Path) -> set[str]:
     text = prose(path.read_text(encoding="utf-8"))
     return set(ANCHOR.findall(text)) | {slug(h) for h in HEADING.findall(text)}
