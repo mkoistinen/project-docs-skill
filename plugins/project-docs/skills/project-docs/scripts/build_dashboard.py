@@ -551,6 +551,8 @@ header h1{font-size:15px;margin:0;font-weight:600}
 .tools{margin-left:auto;display:flex;gap:8px;align-items:center}
 input[type=search]{background:var(--panel);color:var(--text);border:1px solid var(--line);border-radius:6px;
   padding:5px 8px;width:220px;font:inherit}
+#only{background:var(--panel);color:var(--text);border:1px solid var(--line);border-radius:6px;
+  padding:4px 6px;font:inherit;cursor:pointer}
 button{background:var(--panel);color:var(--text);border:1px solid var(--line);border-radius:6px;padding:5px 9px;
   font:inherit;cursor:pointer}
 /* The goal picker: goals first, sub-goals indented under them. */
@@ -746,7 +748,7 @@ body.showcrit #canvas.focus path.edge.crit:not(.hl){opacity:.35}
     <select id="goalpick" aria-label="Focus on a goal" title="Focus on a goal: show it and everything it depends on"><option value="">Focus on…</option></select>
     <button id="nextbtn" title="The unsettled cards nothing open is waiting on, ranked by what finishing each would move: within the focus, if any">Next up</button>
     <input type="search" id="q" placeholder="Search cards…">
-    <label class="ftoggle" title="Hide settled cards (done, verified, superseded) and join the arrows across them"><input type="checkbox" id="unsettled"> Unsettled only<span id="ucount" class="muted"></span></label>
+    <label class="ftoggle" title="All cards; Unsettled only hides settled cards (done, verified, superseded); Actionable only shows just unfinished tasks, open items, proposed decisions and goals not yet reached. Arrows join across hidden cards">Show <select id="only" aria-label="Which cards to show"><option value="">All</option><option value="unsettled">Unsettled only</option><option value="actionable">Actionable only</option></select><span id="ucount" class="muted"></span></label>
     <button id="duebtn" hidden title="Focus on unsettled cards due within 90 days"></button>
     <label class="ftoggle" id="critlabel" hidden title="Outline the unfinished work with no slack, and the arrows between it"><input type="checkbox" id="critchk" checked> Critical path</label>
     <button id="roadbtn" hidden title="Tasks in schedule order, with the critical path">Roadmap</button>
@@ -804,6 +806,9 @@ document.addEventListener('click', e=>{
 }, true);
 const PREFIX_ORDER = ['OPEN','FND','EXP','CON','DEC','TASK','Q','REQ','GOAL'];
 const isSettled = n => n.state==='done' || n.state==='muted';
+// "Actionable only": unfinished tasks, open items, proposed decisions and unreached goals.
+const ACTION_PREFIXES = ['TASK','OPEN','DEC','GOAL'];
+const isActionable = n => ACTION_PREFIXES.includes(n.prefix) && !isSettled(n);
 
 // ---- stats
 // External cards (another record's entries this one depends on) are drawn but not counted.
@@ -922,9 +927,11 @@ function layout(ids, depsOf, kidsOf){
 
 // ---- focus: focused cards, everything they depend on (all the way down), and their direct
 // users faded as context. "Unsettled only" hides settled inputs and joins the arrows across them.
-let focusIds = [], unsettledOnly = false, selected = null, view = null, edges = [];
+let focusIds = [], unsettledOnly = false, actionableOnly = false, selected = null, view = null, edges = [];
+const filtering = () => unsettledOnly || actionableOnly;
+const hideCard = n => (unsettledOnly && isSettled(n)) || (actionableOnly && !isActionable(n));
 function computeView(){
-  if (!focusIds.length && !unsettledOnly) {
+  if (!focusIds.length && !filtering()) {
     return {ids: nodes.map(n=>n.id), deps: id=>byId.get(id).deps, ctx: new Set(), roots: new Set(), core: nodes.length};
   }
   const roots = new Set(focusIds), core = new Set(focusIds), ctx = new Set();
@@ -932,11 +939,11 @@ function computeView(){
     const up = new Set();
     const walk = i => byId.get(i).deps.forEach(d=>{ if (!up.has(d)) { up.add(d); walk(d); } });
     focusIds.forEach(walk);
-    up.forEach(a=>{ if (!roots.has(a) && !(unsettledOnly && isSettled(byId.get(a)))) core.add(a); });
+    up.forEach(a=>{ if (!roots.has(a) && !hideCard(byId.get(a))) core.add(a); });
     focusIds.forEach(r=>byId.get(r).children.forEach(c=>{ if (!core.has(c)) ctx.add(c); }));
   } else {
-    // Full map with "Unsettled only": every unsettled card; arrows join across the hidden ones.
-    nodes.forEach(n=>{ if (!isSettled(n)) core.add(n.id); });
+    // Full map with a filter on: every card it keeps; arrows join across the hidden ones.
+    nodes.forEach(n=>{ if (!hideCard(n)) core.add(n.id); });
   }
   const memo = new Map();
   const deps = id => {
@@ -1183,7 +1190,7 @@ function select(id, scroll){
   const n = byId.get(id); if(!n) return;
   if (!view.ids.includes(id)) {   // jumping to a hidden card leaves focus, then "Unsettled only"
     focusIds = []; render();
-    if (!view.ids.includes(id)) { unsettledOnly = false; document.getElementById('unsettled').checked = false; render(); }
+    if (!view.ids.includes(id)) { unsettledOnly = actionableOnly = false; render(); }
   }
   if (selected && selected !== id) byId.get(selected).el.classList.remove('sel');
   selected = id; n.el.classList.add('sel'); highlight(id);
@@ -1305,8 +1312,8 @@ function updateFocusBar(){
   if (nb && nb.classList.contains('open')) drawNext();   // Next up follows the focus
   // The picker names the focused goal, and reads "Focus on…" otherwise.
   goalPick.value = focusIds.length===1 && byId.get(focusIds[0]).prefix==='GOAL' ? focusIds[0] : '';
-  document.getElementById('unsettled').checked = unsettledOnly;
-  document.getElementById('ucount').textContent = unsettledOnly && !focusIds.length ? ` (${view.core} of ${nodes.length})` : '';
+  document.getElementById('only').value = actionableOnly ? 'actionable' : unsettledOnly ? 'unsettled' : '';
+  document.getElementById('ucount').textContent = filtering() && !focusIds.length ? ` (${view.core} of ${nodes.length})` : '';
   setH();
 }
 fbar.addEventListener('click', e=>{
@@ -1317,7 +1324,8 @@ fbar.addEventListener('click', e=>{
 });
 document.getElementById('fgo').addEventListener('click', ()=>setFocus(picked));
 document.getElementById('fclear').addEventListener('click', ()=>setPicked([]));
-document.getElementById('unsettled').addEventListener('change', e=>{ unsettledOnly = e.target.checked; setFocus(focusIds); });
+document.getElementById('only').addEventListener('change', e=>{
+  unsettledOnly = e.target.value === 'unsettled'; actionableOnly = e.target.value === 'actionable'; setFocus(focusIds); });
 document.getElementById('fexit').addEventListener('click', ()=>setFocus([]));
 // "Add a card…": type an ID or part of a title; picking a suggestion adds that card to the focus.
 document.getElementById('fadd-list').innerHTML =
@@ -1329,11 +1337,11 @@ fadd.addEventListener('change', ()=>{
   if (id && byId.has(id.toUpperCase()) && !focusIds.includes(id.toUpperCase())) setFocus([...focusIds, id.toUpperCase()]);
 });
 
-// ---- address: #focus=ID,ID&only=unsettled&card=ID survives reloads and rebuilds
+// ---- address: #focus=ID,ID&only=unsettled|actionable&card=ID survives reloads and rebuilds
 function syncHash(){
   const p = new URLSearchParams();
   if (focusIds.length) p.set('focus', focusIds.join(','));
-  if (unsettledOnly) p.set('only', 'unsettled');
+  if (filtering()) p.set('only', actionableOnly ? 'actionable' : 'unsettled');
   if (selected) p.set('card', selected);
   const h = p.toString().replace(/%2C/g, ',');
   try { history.replaceState(null, '', h ? '#'+h : location.pathname + location.search); } catch(_){}
@@ -1525,7 +1533,7 @@ addEventListener('resize', setH);
   else {
     const p = new URLSearchParams(h);
     focusIds = (p.get('focus')||'').split(',').filter(id=>byId.has(id));
-    unsettledOnly = p.get('only') === 'unsettled';
+    actionableOnly = p.get('only') === 'actionable'; unsettledOnly = p.get('only') === 'unsettled';
     card = p.get('card');
   }
   render();
